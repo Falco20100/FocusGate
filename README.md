@@ -1,0 +1,133 @@
+# FocusGate
+
+An open-source, AI-powered dynamic app blocker for Windows 10/11, built for self-management.
+
+FocusGate watches your screen at random intervals (5–20 seconds by default), asks an AI
+model whether you are on-task or distracted, closes the distracting window and nudges
+you back to work. Verified on-task time fills your study goal. When the goal is done
+(or you submit proof of finished work), distracting apps are unblocked for a break.
+
+All AI calls go through [tinyllm](https://github.com/zozoheir/tinyllm), so any provider
+LiteLLM supports (local Ollama, llama.cpp, LM Studio, OpenAI, Anthropic, Gemini,
+OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the settings page.
+
+- **Dashboard**: live status (Monitoring / Studying / Unlocked / Paused), study progress,
+  break timer, recent nudge log.
+- **AI Provider**: provider preset, base URL, API key (encrypted with Windows DPAPI),
+  model name, input mode (Auto / Vision / OCR / window title), Test Connection.
+- **Rules & Intervals**: random interval min/max, allowed apps, blocked apps and title
+  words, action (Close by default, Minimize optional), Strict mode, study goal, break
+  length, custom nudges, task description.
+- **Privacy & System**: local-first data in `%APPDATA%\FocusGate`, screenshots never
+  saved to disk, start with Windows, export/import settings, clear history.
+- **Tray**: status, pause with a typed reason (15/30/60 min), resume, lock now, quit.
+
+## Install (end user)
+
+Run `FocusGate-Setup-1.0.0.exe`. It installs for the current user (no admin rights),
+adds Start Menu shortcuts and an uninstaller. Python is not required.
+
+First run: open **AI Provider**, choose your provider and model, press
+**Test Connection**, then **Save settings**. Then check **Rules & Intervals** and press
+Start on the dashboard.
+
+For a local setup with [Ollama](https://ollama.com):
+
+```
+ollama pull qwen2.5vl:3b     # vision model, reads the screenshot
+ollama pull llama3.2:1b      # text-only model, uses OCR or window titles
+```
+
+Provider preset **Ollama (local)** with base URL `http://127.0.0.1:11434` needs no key.
+For cloud providers paste the API key in the settings page; it is stored encrypted
+for your Windows account.
+
+## How it works
+
+1. The monitor thread waits a random delay between the minimum and maximum interval.
+2. It reads the active window and takes one downscaled screenshot into memory.
+3. Fast rules run first: allowed apps are on-task, blocked apps/title words are
+   distractions. Everything else goes to the AI.
+4. Input mode **Auto** uses vision for multimodal model names, OCR (Windows built-in
+   OCR) for text-only models, and falls back to the window title. A model that rejects
+   images is downgraded automatically.
+5. On a distraction the window is closed (`WM_CLOSE`, optional Strict mode) or
+   minimized, and a Windows toast plus an optional on-screen banner show the nudge.
+   System windows (`explorer.exe`, FocusGate itself, and others) are never touched.
+6. On-task, confident checks add the elapsed time to the goal. When the goal is met,
+   checks stop until you press **I finished my task** (a note plus an optional local
+   proof file). That starts the break timer. The same button unlocks a break early
+   with proof.
+7. If the provider fails, the title keyword fallback keeps blocking working and the
+   dashboard shows the error.
+
+## Build from source
+
+Requirements: Windows 10/11 x64, Python 3.12 (64-bit), Inno Setup 6, git.
+
+```
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip install -e . --no-deps
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+`build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
+compiles the installer to `dist\installer\FocusGate-Setup-1.0.0.exe`.
+
+Run from source:
+
+```
+.venv\Scripts\python.exe -m focusgate            # window + tray
+.venv\Scripts\python.exe -m focusgate --tray     # start hidden in the tray
+.venv\Scripts\python.exe -m focusgate --diagnose # environment check
+```
+
+Tests: `.venv\Scripts\python.exe -m pytest` (no network, fake provider).
+
+## Notes on tinyllm
+
+The PyPI release `tinyllm 0.1.1` does not run: it imports a `smartpy` package that is
+not on PyPI and old `langchain` adapters. FocusGate pins tinyllm's GitHub `main`
+branch (commit `82d1973`) and adds:
+
+- `src/smartpy/`: a tiny compatibility shim for the one helper tinyllm's tracing
+  imports (the real project is `zozoheir/smartpy` and pulls heavy dependencies).
+- `langfuse==2.60.10`: the 2.x API line tinyllm was written for. Tracing stays
+  disabled (empty keys), so nothing is sent to Langfuse.
+- `src/focusgate/ai/`: the only place that imports tinyllm. `runtime.py` maps provider
+  settings to a LiteLLM model string and environment variables; `functions.py` holds
+  the two tinyllm calls (`classify_state` and `generate_nudge`).
+
+## Project layout
+
+```
+src/focusgate/
+  core/    config, secrets (DPAPI), state machine, rules, history, monitor engine
+  ai/      tinyllm runtime config, prompts + tinyllm calls, mode selection
+  win/     capture, active window, enforcer, OCR, toast, startup
+  ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/privacy)
+  app.py   controller, tray, Qt application
+packaging/ entry.py, focusgate.spec (PyInstaller), focusgate.iss (Inno Setup), assets
+scripts/   build.ps1, make_icon.py, live_check.py (real desktop smoke test), spike_tinyllm.py
+tests/     pytest suite (no network)
+docs/PLAN.md  approved design plan and decisions
+```
+
+## Privacy
+
+- Everything is stored in `%APPDATA%\FocusGate`. No telemetry, no account.
+- Screenshots exist only in memory during an AI call and are never written to disk.
+- API keys are encrypted with Windows DPAPI (per Windows user account).
+- History stores metadata only: time, app, verdict, action, nudge text, proof notes.
+
+## Limits
+
+- FocusGate supports self-management. Anyone with admin rights can stop it.
+- The installer is not code-signed, so SmartScreen may warn on first run.
+- Use `Minimize` or `Close` per your preference; Strict mode force-ends an app that
+  ignores the close request (off by default).
+
+## License
+
+MIT. See `LICENSE`.

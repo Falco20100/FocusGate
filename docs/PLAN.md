@@ -1,0 +1,450 @@
+# FocusGate (working name) — Design and Build Plan
+
+An open-source, AI-powered dynamic app blocker for Windows 10/11 for self-management.
+Working title: **FocusGate**. The name is easy to change before the first build.
+
+Status: **APPROVED — decisions from the user are in §13.**
+
+---
+
+## 1. Goal
+
+Keep the user on task (study, homework, deep work) without a parent or admin.
+
+1. Watch the screen at random intervals.
+2. Ask an AI model: "is this on-task or distracted?"
+3. If distracted: close or minimize the distracting app and show a nudge.
+4. Credit verified on-task time toward a study goal.
+5. When the goal is met, unlock distractions for a reward period.
+
+All AI calls go through **tinyllm** (`zozoheir/tinyllm`), so the user can switch
+between local models (Ollama, llama.cpp) and cloud APIs (OpenAI, Anthropic, Gemini,
+OpenRouter, Groq, etc.) from the UI. No provider logic lives in the app core.
+
+### Non-goals (v1)
+
+- Not a security product. A user with admin rights can always stop it. No kernel driver.
+- No cloud account, no sync, no parent dashboard, no multi-user management.
+- No macOS/Linux build. Windows 10 (1903+) and Windows 11 only.
+- Not a content filter or a keylogger. Only the active window and a downscaled
+  screenshot are used, and both stay in memory by default.
+
+---
+
+## 2. What we learned about tinyllm (facts checked 2026-12-29)
+
+| Item | Finding | Effect on the plan |
+|---|---|---|
+| License | MIT | Compatible with an open-source app |
+| Maintained? | Last push 2024-11-29, v0.1.1 on PyPI (Dec 2023), ~98 stars | Dormant. We pin a version and wrap it in one adapter module |
+| Providers | Uses **LiteLLM** -> 100+ providers with one model string (`ollama/llama3`, `gpt-4o-mini`, `anthropic/claude-...`) | One model field + optional base URL + optional key covers all providers |
+| Core API | `Function` / `tiny_function` decorator with Pydantic `output_model`, and an `Agent` class | Classification and nudge generation become two tinyllm functions with typed outputs |
+| Config | `tinyllm.yaml` found via `TINYLLM_CONFIG_PATH`; holds provider API keys and Langfuse keys | App writes this file at runtime in `%APPDATA%`. Keys are decrypted only in memory, written to a user-only temp file, deleted after start |
+| Dependencies | Heavy: `litellm`, `openai`, `langfuse`, `sqlalchemy`, `psycopg2-binary`, `asyncpg`, `pgvector`, `tiktoken`, `pydantic>=2`, ... | Installer grows by roughly 100+ MB. We keep them all for compatibility, and exclude unused DB drivers only if tests allow |
+| Vision | Not confirmed in the source yet (LiteLLM messages support image content, tinyllm's own wrapper must be checked) | **Spike task M1**: confirm image input works through tinyllm; if not, add a small subclass of tinyllm's LiteLLM function that passes image content blocks |
+
+Risk: tinyllm is dormant and installs many packages. Mitigation: pin versions,
+one adapter file (`ai/tinyllm_adapter.py`), tests with a fake provider, and a
+smoke test against Ollama. If tinyllm breaks on a new Python, we stay on the
+build Python (3.12, see §9).
+
+---
+
+## 3. Tech stack (proposed)
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | Python 3.12 (64-bit) | tinyllm needs Pydantic v2 and an ecosystem that is safest on 3.12. The dev machine has 3.14, so we install 3.12 for the build venv |
+| AI layer | `tinyllm` (pinned) + `litellm` (via tinyllm) | Required by the brief |
+| GUI + tray | **PySide6** (Qt 6, LGPLv3) | Modern native look, Qt stylesheets, built-in tray icon, toast/overlay windows, good PyInstaller support |
+| Screen capture | `mss` + `Pillow` (downscale to ~768 px wide, JPEG) | Fast, low CPU, no cursor, works on multi-monitor |
+| Windows APIs | `pywin32`, `psutil`, `ctypes` | Active window info, minimize/close, process names |
+| OCR fallback | Windows built-in OCR (`winrt-Windows.Media.Ocr` via `winsdk`) | No extra download, offline, no admin. Tesseract optional if `winsdk` is hard to package |
+| Toast | `windows-toasts` (WinRT AppNotification) with a custom Qt overlay as fallback | Real Windows toast; needs an AppUserModelID that the installer registers |
+| Key storage | Windows DPAPI (`CryptProtectData` via `win32crypt`) | Tied to the Windows user account, no extra service, no plaintext key on disk |
+| Tests | `pytest` | Core logic only |
+| Packaging | PyInstaller (onedir) -> Inno Setup 6 -> single `FocusGate-Setup-x.y.z.exe` | Standard, one-file installer for end users |
+| License | MIT (proposed) | Simple and matches tinyllm |
+
+---
+
+## 4. Architecture
+
+One app, one process tree, two roles in the same executable:
+
+```
+FocusGate.exe
+├── UI process (PySide6, main thread)
+│     ├── Main window: Dashboard | AI Provider | Rules & Intervals | Privacy
+│     ├── Tray icon (QSystemTrayIcon): status, Pause 15/30/60 min, Open, Quit
+│     └── Overlay window (fullscreen-top nudge, optional)
+│
+├── Monitor worker (QThread, always running while app is alive)
+│     ├── Scheduler        random timer, uniform in [min, max] seconds
+│     ├── Capture          active window info (title, exe, pid) + screenshot
+│     ├── Classifier  ──►  tinyllm Function: classify_state
+│     ├── Policy / State machine (Monitoring → Studying → Unlocked)
+│     ├── Enforcer         minimize / close / block the distracting app
+│     └── Notifier         toast or overlay with the nudge message
+│
+└── Local storage  %APPDATA%\FocusGate\
+      config.json       settings (no secrets in plaintext)
+      secrets.dat       API keys, DPAPI-encrypted per user
+      tinyllm.yaml      generated at startup, deleted on exit
+      state.json        goal progress, unlock-until, daily stats, nudge log (metadata only)
+      logs\app.log      rotating log, never contains screenshot pixels or keys
+```
+
+- Single executable with two entry modes: no args = UI + worker; `--tray` = start
+  hidden in tray (used by autostart); `--diagnose` = print environment check and exit.
+- The worker uses a **single-flight loop**: never start a new check while the
+  previous AI call is still pending. If a call takes longer than the max interval,
+  skip the next tick. Provider calls have a timeout (default 20 s).
+
+---
+
+## 5. AI layer with tinyllm
+
+Two tinyllm functions with typed output (Pydantic):
+
+```
+classify_state(image_or_text, task_description, allowed_apps, blocked_apps)
+  -> { on_task: bool, confidence: 0.0-1.0, category: "study"|"neutral"|"distraction"|"unknown",
+       evidence: str (one short sentence, no OCR dump), source: "vision"|"title"|"ocr" }
+
+generate_nudge(on_task=false, activity, task_description, tone, custom_messages[])
+  -> { message: str }
+```
+
+Design points:
+
+1. **Provider-agnostic.** `ai/tinyllm_adapter.py` is the only file that imports
+   tinyllm. It sets `TINYLLM_CONFIG_PATH`, builds the model string
+   (`<provider>/<model>`, base URL for local servers, key from DPAPI), and calls
+   the two functions. The rest of the app only sees the two typed results.
+2. **Capability modes** (user setting, with an "Auto" default):
+   - `vision` — screenshot + window title + task description (multimodal models).
+   - `title` — window title + app name + task description only (any text model).
+   - `ocr` — screenshot -> Windows OCR text -> text model (for text-only providers
+     when titles are not enough; OCR text is trimmed to a small character budget).
+   - Auto: vision if the model is known multimodal, else ocr, else title.
+     A failed vision call (provider rejects image content) drops to the next mode
+     and remembers the choice for that model.
+3. **Tinyllm inside a fallback chain.** When the AI fails (no network, bad key,
+   timeout, bad JSON), the policy engine uses the deterministic rule fallback
+   (window-title keyword lists, allowed/blocked app lists) and logs it. Blocking
+   never depends on the AI being reachable.
+4. **Test Connection** button runs a one-shot `classify_state` with a small
+   placeholder input and shows: provider, model, mode, latency, and the parsed
+   result (or the exact error).
+5. **Prompts live in `ai/prompts.py`** and are easy to edit. Output validation is
+   done by tinyllm/Pydantic. The nudge function uses custom nudge messages from
+   the rules if the user provided them; the AI only personalizes.
+
+Spike (first thing in M1): run tinyllm `Function` on Python 3.12 against Ollama
+(`ollama/llama3.2` text, `ollama/llava` or `qwen2.5vl` vision) and confirm
+image blocks pass through. If not, the adapter adds a thin subclass that sends
+LiteLLM-format messages with `image_url` content.
+
+---
+
+## 6. Monitoring, state, and rules
+
+### Scheduler
+- Interval is drawn uniformly at random from `[min, max]` seconds for each check
+  (default 5–20 s, user-editable, bounds enforced: min ≥ 2 s, max ≤ 300 s, max ≥ min).
+- After a distraction is found, the next check is immediate (one follow-up check
+  to confirm the app actually closed), then the random schedule resumes.
+
+### State machine
+
+```
+            goal not met, on-task check
+ MONITORING ───────────────────────────► STUDYING  (accrue verified time)
+     ▲                                      │ distracted check
+     │                                      ▼
+     │  unlock timer expires          ENFORCE: close/minimize + nudge
+     │  or user re-locks                 │
+ UNLOCKED ◄───────────────────────────────┘
+ (reward timer running, no checks)   goal met or proof accepted
+```
+
+| State | What the user sees | Monitoring |
+|---|---|---|
+| Monitoring | Idle / not started or paused | Paused, or AI unavailable and waiting |
+| Studying | Progress bar toward goal | Active, on-task time accumulates |
+| Distracted | Nudge + app action | Active (follow-up check) |
+| Unlocked | Reward countdown | Paused |
+| Paused | Paused countdown | Paused (user action only) |
+
+### Verified study time
+- Only time on-task counts. A check adds the elapsed seconds since the previous
+  check to the goal counter when the result is on-task with confidence ≥ threshold
+  (default 0.6) **and** the time gap is within the max interval × 2 factor.
+- Time while paused, while the model is failing, or with the screen locked does
+  not count.
+- When the screen is locked or the display is off, skip the check and do not count.
+- Goal met -> checks stop and the dashboard asks for the "I finished my task"
+  confirmation. With the confirmation, the reward unlock starts for
+  `reward_duration` minutes (default 20, range 5–120) with a toast "Goal
+  reached. Break unlocked for N minutes."
+- Reaching the goal needs one more thing: the "I finished my task" confirmation
+  (see next point). Verified time alone stops the checks; the reward starts when
+  the goal is met and the user confirms, or submits proof.
+- **Proof-based unblocking** (self-management): the "I finished my task" button
+  lets the user add a short note and optionally attach a file (saved to
+  `%APPDATA%\FocusGate\proofs\`, never uploaded). This unlocks the reward timer
+  early. It is logged as "proof" in the history. There is no external parent to
+  verify it; the log is the accountability record.
+- The goal resets when the unlock ends, unless the user re-locks earlier.
+- Daily stats and the last 50 nudges are stored as metadata only.
+
+### Rules
+- **Blocked apps**: process names (e.g. `steam.exe`, `Discord.exe`) and/or
+  window-title keywords. Matched apps count as distracted even before the AI
+  call (fast path). The AI is still asked to confirm for the nudge text.
+- **Allowed apps**: process names that are always on-task (`code.exe`,
+  `onenote.exe`, a PDF reader). Fast path: no AI call needed; still counts.
+- **Anything else** goes to the AI classifier.
+- **Enforcement action** per rule set: `close` (default, graceful `WM_CLOSE`,
+  then a re-check; force-kill only with an explicit "strict mode" toggle that is
+  off by default) or `minimize` (`SW_MINIMIZE`, as a user setting).
+- **Never touch**: `explorer.exe`, system processes, the FocusGate process, and
+  protected Windows UI. Self-protection: if the active window is FocusGate itself
+  (settings/dashboard), it is treated as neutral.
+- **Nudge cooldown**: at most one nudge per distracting app per N seconds
+  (default 20 s), so the user is not spammed.
+- **Custom nudge messages**: a list in settings; picked at random or cycled.
+  Empty list = AI-generated nudge with a built-in fallback text.
+- **Pause with friction**: tray menu pause for 15/30/60 min requires the user
+  to type a short reason sentence (at least 10 characters, logged in history).
+  There is no unlimited pause: the longest single pause is 60 min, and paused
+  time never counts as study time.
+
+### Enforcer details (Windows)
+- Get the foreground window: `GetForegroundWindow`, `GetWindowTextW`,
+  `GetWindowThreadProcessId`, then `psutil.Process(pid).name()`.
+- Minimize: `ShowWindow(hwnd, SW_MINIMIZE)`.
+- Close: `PostMessage(hwnd, WM_CLOSE, 0, 0)`. Re-check after 2 s; if still there
+  and strict mode is on, `psutil.Process(pid).terminate()` (never for explorer).
+- Blocked-app watcher: a second, cheap 1–2 s timer during Studying. If a blocked
+  exe is the foreground window, close/minimize immediately (no screenshot, no AI).
+  This covers the gap between random checks.
+
+---
+
+## 7. UI (PySide6, light modern theme, 4 pages + tray)
+
+**Sidebar**: app name, nav items, status pill at the bottom (Monitoring / Studying /
+Unlocked / Paused) and the master Start/Pause button.
+
+1. **Dashboard**
+   - Big status card: state, "next check in ~12 s" (or "not counting"), current
+     active app.
+   - Study progress bar: `Xm / goal`, percent, today's total.
+   - Reward timer card (visible when unlocked): countdown + "Lock now" button.
+   - "I finished my task" button (opens proof dialog: note + optional file).
+   - Recent AI nudge log: time, app, category, short reason, action taken
+     (max 50 rows, from local metadata).
+2. **AI Provider**
+   - Provider preset dropdown: Ollama, llama.cpp server, LM Studio, OpenAI,
+     Anthropic, Gemini, OpenRouter, Groq, Custom (OpenAI-compatible).
+   - Fields: Base URL, API key (masked password field with show toggle),
+     Model name, Input mode (Auto / Vision / OCR / Title), timeouts.
+   - **Test Connection** button -> result panel (latency, mode, sample result).
+   - Note: "Keys are encrypted with Windows DPAPI for this user account and
+     never leave this PC except in calls to the provider you chose."
+3. **Rules & Intervals**
+   - Min/max check interval (default 5–20 s), slider+spinbox, with validation.
+   - Allowed app list, Blocked app list (add by picking a running app or typing
+     `name.exe` / title keyword; chips UI).
+   - Action on distraction: **Close (default)** / Minimize; Strict mode toggle (off).
+   - Study goal duration (default 45 min), reward duration (default 20 min).
+   - Task description box ("What are you working on?") — goes into the AI prompt.
+   - Custom nudge messages (list editor) + Nudge cooldown.
+4. **Privacy & System**
+   - Toggle: "Never save raw screenshots" -> **ON and locked in v1**; the app
+     only keeps the image in memory for the duration of the AI call.
+   - Toggle: "Keep screenshots locally for my own review" -> hidden/off in v1
+     (not implemented, stated clearly).
+   - Start with Windows (per-user `HKCU\...\Run`, `--tray`).
+   - Data folder path with "Open folder" and "Clear history" buttons.
+   - Export/import settings (without keys).
+
+**Tray**: icon color = state; tooltip "FocusGate — Studying, 12/45 min"; menu:
+Open Dashboard, Pause 15/30/60 min, Resume, Status, Quit. Closing the window
+hides to tray (with a one-time note); Quit really quits.
+
+**Nudge**: Windows toast "Back to work — YouTube is not on your study list.
+Finish 20 more minutes to unlock." plus optional top-most centered overlay
+banner that fades after ~8 s (toggle in rules). Clicking the toast opens the app.
+
+---
+
+## 8. Privacy and security
+
+- All data is local: `%APPDATA%\FocusGate\`. No telemetry, no analytics, no account.
+- Screenshots exist only as an in-memory downscaled JPEG; they are sent only to
+  the provider the user configured. If the provider is local (Ollama/llama.cpp),
+  nothing leaves the PC.
+- Logs never include image data, OCR text, or keys. The nudge log stores time,
+  app name, category, and the model's one-line reason.
+- API keys: DPAPI-encrypted (`secrets.dat`), decrypted only while building the
+  tinyllm config. `tinyllm.yaml` is written to a per-user temp folder with
+  restricted access and deleted on exit. Langfuse and Postgres sections stay empty.
+- The installer is unsigned unless the user has a code-signing certificate;
+  SmartScreen may warn on first run (documented in README).
+- License: MIT. Third-party licenses are listed on a "About / Licenses" panel.
+
+---
+
+## 9. Packaging: single Windows installer
+
+Environment note: the dev machine has Python 3.14 and no Inno Setup yet.
+Plan:
+
+1. Create a build venv on **Python 3.12 (64-bit)** (install via `py -3.12` or
+   `uv`), install pinned requirements. Use a newer Python only if tinyllm and
+   PySide6 pass the smoke tests on it.
+2. PyInstaller **onedir** bundle `dist/FocusGate/` with `FocusGate.exe`:
+   - hidden imports for tinyllm (`collect_submodules('tinyllm')`), litellm
+     (its provider index needs `collect_data_files('litellm')`), PySide6 plugins,
+     `winrt`/`winsdk`; excludes: tkinter, matplotlib, tests, unused DB drivers if safe.
+   - App icon (.ico) and version resource.
+3. Inno Setup 6 script `installer/focusgate.iss`:
+   - Installs to `{autopf}\FocusGate` (or per-user `{localappdata}` if no admin;
+     prefer `PrivilegesRequired=lowest` so a student can install without admin).
+   - Start Menu shortcut + optional Desktop shortcut + optional "Start with
+     Windows" task.
+   - Registers AppUserModelID `FocusGate.App` so toasts show the app name and icon.
+   - Uninstaller removes the program and shortcuts; asks whether to keep
+     `%APPDATA%\FocusGate` user data.
+   - Output: single `FocusGate-Setup-<version>.exe`.
+4. CI-friendly `build.ps1` script: create venv, run tests, PyInstaller, ISCC.
+5. Manual acceptance on clean Windows 10 and 11 (no Python installed): install,
+   first-run wizard, tray, blocking, uninstall.
+
+Installer size estimate: 180–300 MB (PySide6 + litellm + tinyllm heavy deps).
+
+---
+
+## 10. Repo layout
+
+```
+focusgate/
+├── pyproject.toml              pinned deps, tool config
+├── requirements.txt / requirements-dev.txt
+├── README.md  LICENSE (MIT)  CONTRIBUTING.md
+├── docs/PLAN.md                this file
+├── src/focusgate/
+│   ├── __main__.py             entry: UI / --tray / --diagnose
+│   ├── app.py                  Qt app, tray, wiring
+│   ├── core/
+│   │   ├── config.py           load/save config.json, validation (pydantic)
+│   │   ├── secrets.py          DPAPI encrypt/decrypt
+│   │   ├── models.py           typed settings and results
+│   │   ├── scheduler.py        random interval, screen-lock detection
+│   │   ├── state.py            state machine, study credit, reward/proof unlock
+│   │   ├── rules.py            allowed/blocked matching, fallback keywords
+│   │   ├── history.py          nudge log + daily stats (JSONL)
+│   │   └── monitor.py          worker loop, single-flight
+│   ├── win/
+│   │   ├── capture.py          mss screenshot + active window info
+│   │   ├── enforcer.py         minimize/close/kill + safety list
+│   │   ├── ocr.py              Windows OCR fallback
+│   │   ├── toast.py            windows-toasts + overlay fallback
+│   │   └── startup.py          HKCU Run key
+│   ├── ai/
+│   │   ├── tinyllm_adapter.py  ONLY file importing tinyllm
+│   │   ├── functions.py        classify_state, generate_nudge (tinyllm funcs)
+│   │   ├── prompts.py
+│   │   └── modes.py            vision / ocr / title selection + downgrade
+│   └── ui/
+│       ├── main_window.py  sidebar.py
+│       ├── pages/ dashboard.py provider.py rules.py privacy.py
+│       ├── widgets/  nudge_overlay.py  proof_dialog.py  chips.py
+│       └── theme.qss
+├── tests/                      unit tests (no network, fake provider)
+├── packaging/
+│   ├── focusgate.spec          PyInstaller
+│   ├── focusgate.iss           Inno Setup
+│   └── assets/ icon.ico logo.svg
+└── scripts/build.ps1  scripts/run_dev.ps1
+```
+
+---
+
+## 11. Milestones
+
+| # | Deliverable | Done when |
+|---|---|---|
+| M0 | Decisions + skeleton | Answers to §13, repo initialized, deps pinned, empty app runs |
+| M1 | Core + tinyllm spike | Python 3.12 venv; tinyllm `classify_state` works against a local Ollama model; vision image block confirmed or adapter subclass in place; fake-server tests; unit tests for config, state machine, rules pass |
+| M2 | Monitor + Windows layer | Random capture, active window, minimize/close, OCR fallback, toast + overlay; runs headless with `--tray` and logs the decisions |
+| M3 | Study/reward lifecycle | Verified time accrues only on-task; goal -> unlock; proof dialog; pause; state survives restart |
+| M4 | Full UI | 4 pages + tray + Test Connection + nudge log + validation; manual walkthrough on Windows 11 |
+| M5 | Installer | `FocusGate-Setup-x.y.z.exe` installs on a clean Windows 10/11 VM, starts with Windows, toasts carry the app name, uninstall is clean |
+| M6 | Open-source release | README with screenshots/setup guide, MIT license, third-party notices, known limitations |
+
+Detailed estimates are given after the questions in §13 are answered.
+
+---
+
+## 12. Testing and checks
+
+- Unit tests (pytest, no network): scheduler distribution and bounds, state
+  machine transitions, study credit rules, unlock/proof logic, rule matching,
+  DPAPI round-trip, config validation, AI-mode downgrade, tinyllm adapter with a
+  fake LiteLLM response.
+- One real-provider smoke test per mode against Ollama (text + vision) and one
+  cloud provider, run manually, keys never committed.
+- Manual acceptance checklist for M4/M5 (below) run on real Windows hardware, as
+  I can only build and run the app here, not judge the look of every screen.
+- Not in scope: broad E2E UI automation.
+
+Acceptance checklist:
+1. Install from `setup.exe` on a machine without Python; app opens on first run.
+2. Dashboard shows Monitoring, then Studying once checks pass.
+3. Open a blocked app -> it minimizes/closes within one interval and a toast appears.
+4. Let verified study time reach the goal -> reward unlock with countdown.
+5. "I finished my task" -> proof dialog -> reward unlock is logged.
+6. Switch provider from Ollama to a cloud API in the UI, Test Connection passes,
+   classification uses the new model.
+7. Text-only model selected -> OCR/title fallback still classifies.
+8. No screenshot file appears in `%APPDATA%`; keys are not readable in config/logs.
+9. Tray pause/resume works; Start with Windows works; uninstall is clean.
+
+---
+
+## 13. Decisions (answered by the user)
+
+1. **Name and license**: "FocusGate" + MIT. Confirmed.
+2. **Install**: per-user, no admin needed. Confirmed.
+3. **"Proof of work"**: self-declared note + optional local file. Confirmed.
+4. **Enforcement**: **Close** is the default action. Minimize is available as a
+   setting. Strict mode (force-kill after close fails) stays off by default.
+5. **Pause**: add friction. A pause for 15/30/60 min needs a typed reason of at
+   least 10 characters. No unlimited pause. Paused time does not count.
+6. **Build tools**: Python 3.12 venv and Inno Setup 6 are approved.
+7. **First test provider**: the user has a provider. Ollama is not installed on
+   this machine yet, so M1 uses a small local Ollama model, plus a built-in
+   fake OpenAI-compatible server for automated tests.
+8. **Repo**: local git repo, then a **private** GitHub repo under Falco20100.
+
+Remaining default choices: report unsigned installer (SmartScreen may warn),
+light theme only, English only.
+
+---
+
+## 14. Known risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| tinyllm is dormant and pins old deps | Install or runtime break on new Python | Python 3.12 build venv, pinned versions, smoke test in M1, one adapter file to patch |
+| Vision not supported via tinyllm's LiteLLM wrapper | No screenshots for multimodal models | M1 spike; thin subclass passing `image_url` content; OCR/title modes always available |
+| Installer size 180–300 MB | Slow download | One-file setup.exe, documented size; can trim unused deps only if tests pass |
+| Unsigned installer | SmartScreen warning | Documented; user can sign with their own certificate |
+| Windows toast needs AppUserModelID | No toast, or "Python" shown as source | Installer registers ID; overlay fallback if toasts fail |
+| Capturing protected/DRM content gives a black frame | Wrong classification | Detect near-black frame + no title change -> treat as "unknown", do not block |
+| AI false positive closes real work | Bad UX | Confidence threshold, allowed list, Close default (setting), nudge log to review, "that was on-task" feedback button that adds the app to Allowed |
+| User can kill the app / Task Manager | Limits of self-management | Stated in README; not a security boundary |

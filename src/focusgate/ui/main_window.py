@@ -1,0 +1,226 @@
+"""Main window: sidebar navigation, stacked pages, status and pause control."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .dialogs import PauseDialog
+from .icons import logo_pixmap
+from .pages.dashboard import DashboardPage
+from .pages.privacy import PrivacyPage
+from .pages.provider import ProviderPage
+from .pages.rules import RulesPage
+from .theme import QSS
+from .widgets import StatusPill
+
+NAV_ITEMS = [
+    ("dashboard", "Dashboard"),
+    ("provider", "AI Provider"),
+    ("rules", "Rules && Intervals"),
+    ("privacy", "Privacy && System"),
+]
+
+
+class MainWindow(QMainWindow):
+    tick = Signal()
+    hidden_to_tray = Signal()
+
+    def __init__(self, ctrl) -> None:
+        super().__init__()
+        self.ctrl = ctrl
+        self._really_quit = False
+        self._pages: dict[str, QWidget] = {}
+        self._nav_buttons: dict[str, QPushButton] = {}
+
+        self.setWindowTitle("FocusGate")
+        self.setMinimumSize(1020, 700)
+        self.resize(1180, 780)
+        self.setStyleSheet(QSS)
+
+        root = QWidget()
+        root.setObjectName("root")
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.setCentralWidget(root)
+
+        # ---------------------------------------------------------- sidebar
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(236)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(16, 20, 16, 18)
+        side.setSpacing(6)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(logo_pixmap(40))
+        logo.setFixedSize(40, 40)
+        brand_row.addWidget(logo)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand = QLabel("FocusGate")
+        brand.setObjectName("brand")
+        brand_text.addWidget(brand)
+        sub = QLabel("AI focus blocker")
+        sub.setObjectName("brandSub")
+        brand_text.addWidget(sub)
+        brand_row.addLayout(brand_text)
+        brand_row.addStretch(1)
+        side.addLayout(brand_row)
+        side.addSpacing(18)
+
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        for key, label in NAV_ITEMS:
+            btn = QPushButton(label)
+            btn.setObjectName("nav")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=key: self.navigate(k))
+            self._group.addButton(btn)
+            self._nav_buttons[key] = btn
+            side.addWidget(btn)
+
+        side.addStretch(1)
+
+        status_caption = QLabel("STATUS")
+        status_caption.setStyleSheet("color: #9CA3AF; font-size: 11px; font-weight: 700; letter-spacing: 1px;")
+        side.addWidget(status_caption)
+        self.status_pill = StatusPill()
+        side.addWidget(self.status_pill)
+        self.side_next = QLabel("")
+        self.side_next.setObjectName("hint")
+        self.side_next.setWordWrap(True)
+        side.addWidget(self.side_next)
+        side.addSpacing(6)
+        self.pause_btn = QPushButton("Pause...")
+        self.pause_btn.clicked.connect(self._pause_clicked)
+        side.addWidget(self.pause_btn)
+
+        layout.addWidget(sidebar)
+
+        # ---------------------------------------------------------- pages
+        self.stack = QStackedWidget()
+        self._pages["dashboard"] = DashboardPage(ctrl)
+        self._pages["provider"] = ProviderPage(ctrl)
+        self._pages["rules"] = RulesPage(ctrl)
+        self._pages["privacy"] = PrivacyPage(ctrl)
+        for key, _ in NAV_ITEMS:
+            self.stack.addWidget(self._pages[key])
+        layout.addWidget(self.stack, 1)
+
+        self.navigate("dashboard")
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._on_timer)
+        self._timer.start()
+        self.refresh()
+
+    # ------------------------------------------------------------------ navigation
+    def navigate(self, key: str) -> None:
+        if key not in self._pages:
+            return
+        page = self._pages[key]
+        self.stack.setCurrentWidget(page)
+        for k, btn in self._nav_buttons.items():
+            btn.setChecked(k == key)
+        if key == "privacy":
+            page.refresh()
+
+    def current_page_key(self) -> str:
+        current = self.stack.currentWidget()
+        for key, page in self._pages.items():
+            if page is current:
+                return key
+        return "dashboard"
+
+    def page(self, key: str) -> QWidget:
+        return self._pages[key]
+
+    # ------------------------------------------------------------------ button actions
+    def _pause_clicked(self) -> None:
+        snap = self.ctrl.snapshot()
+        if snap["state"] == "paused":
+            self.ctrl.resume()
+        else:
+            self._open_pause_dialog()
+        self.refresh()
+
+    def _open_pause_dialog(self, minutes: int = 15) -> None:
+        dlg = PauseDialog(self, minutes=minutes)
+        if dlg.exec():
+            mins, reason = dlg.result_data()
+            try:
+                self.ctrl.pause(mins, reason)
+            except ValueError:
+                pass
+        self.refresh()
+
+    def pause_minutes(self, minutes: int) -> None:
+        self._open_pause_dialog(minutes)
+
+    # ------------------------------------------------------------------ refresh loop
+    def _on_timer(self) -> None:
+        self.refresh()
+        self.tick.emit()
+
+    def refresh(self) -> None:
+        snap = self.ctrl.snapshot()
+        self.status_pill.set_state(snap["state"], snap["label"])
+        if snap["state"] == "paused":
+            self.pause_btn.setText("Resume")
+            self.side_next.setText(f"Paused, {int(snap['pause_remaining_s'])} s left")
+        elif snap["state"] == "unlocked":
+            self.pause_btn.setText("Pause...")
+            self.pause_btn.setEnabled(False)
+            self.side_next.setText(f"Break: {'goal' if snap.get('unlock_reason') == 'goal' else 'proof'}")
+        else:
+            self.pause_btn.setText("Pause...")
+            self.pause_btn.setEnabled(True)
+            nxt = snap.get("next_check_in_s")
+            if snap.get("goal_met_pending_confirm"):
+                self.side_next.setText("Goal reached: confirm your work")
+            elif nxt is not None:
+                self.side_next.setText(f"Next check in about {max(1, int(nxt + 0.5))} s")
+            else:
+                self.side_next.setText("Waiting for a check")
+        page = self._pages.get(self.current_page_key())
+        if page is not None and hasattr(page, "refresh"):
+            page.refresh()
+
+    def reload_settings_pages(self) -> None:
+        self._pages["provider"].load_from_config()
+        self._pages["rules"].load_from_config()
+        self._pages["privacy"].refresh()
+
+    # ------------------------------------------------------------------ close to tray
+    def allow_close(self) -> None:
+        self._really_quit = True
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        if self._really_quit:
+            event.accept()
+            return
+        event.ignore()
+        self.hide()
+        self.hidden_to_tray.emit()
+
+    def show_and_raise(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
