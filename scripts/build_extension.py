@@ -37,8 +37,14 @@ def main() -> int:
         shutil.rmtree(OUT)
     OUT.mkdir(parents=True, exist_ok=True)
 
-    # Chrome/Edge: copy the folder as it is.
-    shutil.copytree(SRC, OUT / "browser-extension-chromium")
+    # Chrome/Edge: copy the folder as it is, plus a zip for easy download.
+    chromium_dir = OUT / "browser-extension-chromium"
+    shutil.copytree(SRC, chromium_dir)
+    chromium_zip = OUT / f"FocusGate-Bridge-{version}-chromium.zip"
+    with zipfile.ZipFile(chromium_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(SRC.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(SRC).as_posix())
 
     # Firefox: copy with the Firefox manifest (event page script, not service worker).
     for path in sorted(SRC.rglob("*")):
@@ -58,7 +64,8 @@ def main() -> int:
                 archive.write(path, path.relative_to(FIREFOX_DIR).as_posix())
     print(f"Firefox package: {xpi}")
     print(f"Firefox unpacked folder: {FIREFOX_DIR}")
-    print(f"Chromium folder: {OUT / 'browser-extension-chromium'}")
+    print(f"Chromium folder: {chromium_dir}")
+    print(f"Chromium zip: {chromium_zip}")
     return 0
 
 

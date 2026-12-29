@@ -641,3 +641,12 @@ OpenAI-compatible endpoint on 127.0.0.1:8897):
 - observed only: LiteLLM's LoggingWorker logs `Task was destroyed but it is pending!`
   (asyncio ERROR) when FocusGate closes its per-check event loop. Old noise, not
   from the extension.
+
+---
+
+## 21. v1.3.1: Firefox extension release
+
+App version 1.3.1. No app logic change from 1.3.0; the release ships the extension
+1.1.2 (Firefox package, browser/chrome API alias, block page Close this tab via the
+tabs API) with a rebuilt installer. Release assets: installer, Firefox `.xpi`,
+Chromium `.zip`. `scripts/build_extension.py` now also writes the Chromium zip.
