@@ -149,11 +149,14 @@ the AI prompt gets a line `Active browser page: ...`.
 
 Steps and notes are also in `browser-extension/README.md`.
 
-Firefox does not run the Chrome service-worker background. Build the Firefox package
-with `.venv\Scripts\python.exe scripts\build_extension.py`, then load
-`dist\extensions\browser-extension-firefox/manifest.json` (or the `.xpi`) from
-`about:debugging#/runtime/this-firefox` with **Load Temporary Add-on...**. Tested live
-in Firefox 162: blocked sites and cooling-off blocks show the block page in that tab
+Firefox does not run the Chrome service-worker background. Download the Firefox
+package from the latest release as `FocusGate-Bridge-1.1.2-firefox.zip` (not the
+`.xpi` link: Firefox blocks a direct click on an unsigned `.xpi`), unzip it, then
+open `about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on...** and
+choose `manifest.json` in the unzipped folder. To build it yourself, run
+`.venv\Scripts\python.exe scripts\build_extension.py`; it writes
+`dist\extensions\browser-extension-firefox/` and the `.xpi` / `.zip`. Tested live in
+Firefox 162: blocked sites and cooling-off blocks show the block page in that tab
 only, and **Close this tab** closes only the blocked tab.
 
 ## Notes on tinyllm

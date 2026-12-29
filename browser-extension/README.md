@@ -30,17 +30,23 @@ package. Build it once from the repository root:
 python scripts/build_extension.py
 ```
 
-This writes `dist/extensions/browser-extension-firefox/` and
-`dist/extensions/FocusGate-Bridge-1.1.2-firefox.xpi` with a Firefox manifest
-(`background.scripts` and an add-on id). The extension scripts use `browser.*`
-in Firefox and `chrome.*` in Chrome/Edge.
+This writes `dist/extensions/browser-extension-firefox/`,
+`dist/extensions/FocusGate-Bridge-1.1.2-firefox.xpi` and a `.zip` with the same
+content, using a Firefox manifest (`background.scripts` and an add-on id). The
+extension scripts use `browser.*` in Firefox and `chrome.*` in Chrome/Edge.
+
+From a GitHub release, download `FocusGate-Bridge-1.1.2-firefox.zip` (not the
+`.xpi` link). Firefox blocks a direct click on an unsigned `.xpi`: it shows
+"Firefox has prevented this site from installing an unverified add-on". If you
+already downloaded the `.xpi` another way (right-click the link -> **Save Link
+As...**), it works the same after you unzip it or select it directly in step 4.
 
 1. Start FocusGate.
-2. Open `about:debugging#/runtime/this-firefox` in Firefox.
-3. Press **Load Temporary Add-on...** and choose
-   `dist/extensions/browser-extension-firefox/manifest.json` (or the `.xpi`
-   file from the same folder).
-4. Open a test page. Blocked sites and cooling-off blocks show the FocusGate
+2. Unzip the Firefox package to a folder (for example `FocusGate-Bridge`).
+3. Open `about:debugging#/runtime/this-firefox` in Firefox.
+4. Press **Load Temporary Add-on...** and choose `manifest.json` inside that
+   folder (or the saved `.xpi` file).
+5. Open a test page. Blocked sites and cooling-off blocks show the FocusGate
    block page in that tab.
 
 A temporary add-on stays loaded until Firefox closes. A permanent Firefox install
@@ -57,5 +63,5 @@ If the bridge port 8765 is already used by another app, change the port in
   every 30 seconds, and at browser start.
 - `popup.html`, `popup.js`: connection check and "Send current tab now".
 - `block.html`, `block.js`: local block page for blocked sites and cooling-off blocks.
-- `scripts/build_extension.py`: builds the Chromium copy and the Firefox folder + `.xpi`.
+- `scripts/build_extension.py`: builds the Chromium copy and zip, and the Firefox folder + `.xpi` + `.zip`.
 - `icons/`: toolbar icons.

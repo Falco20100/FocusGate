@@ -683,3 +683,14 @@ Only the Provider page had the fault.
   Provider combo and Rules min-interval spin box scrolled the page (0 -> 20 px) and
   kept the values (index 0, timeout 30, interval 5 s); reset restored llama3.2 and
   empty block lists.
+
+---
+
+## 24. Firefox download: ship a .zip
+
+Firefox blocks a direct click on an unsigned `.xpi` with "Firefox has prevented
+this site from installing an unverified add-on". `scripts/build_extension.py` now
+also writes `FocusGate-Bridge-<version>-firefox.zip` (same content as the `.xpi`)
+and the release attaches it. Install steps: unzip -> `about:debugging` -> Load
+Temporary Add-on -> `manifest.json`. A right-click "Save Link As..." on the `.xpi`
+also works.

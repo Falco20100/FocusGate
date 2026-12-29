@@ -62,7 +62,13 @@ def main() -> int:
         for path in sorted(FIREFOX_DIR.rglob("*")):
             if path.is_file():
                 archive.write(path, path.relative_to(FIREFOX_DIR).as_posix())
+    # Same content as the .xpi, with a .zip name. Firefox blocks a direct click on
+    # an unsigned .xpi ("prevented this site from installing an unverified add-on")
+    # but downloads a .zip without a prompt; unzip it, then load manifest.json.
+    firefox_zip = OUT / f"FocusGate-Bridge-{version}-firefox.zip"
+    shutil.copyfile(xpi, firefox_zip)
     print(f"Firefox package: {xpi}")
+    print(f"Firefox zip (for download): {firefox_zip}")
     print(f"Firefox unpacked folder: {FIREFOX_DIR}")
     print(f"Chromium folder: {chromium_dir}")
     print(f"Chromium zip: {chromium_zip}")
