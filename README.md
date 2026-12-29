@@ -33,7 +33,7 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.2.0.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.2.1.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -82,6 +82,9 @@ for your Windows account.
    with proof.
 8. If the provider fails, the title keyword fallback keeps blocking working and the
    dashboard shows the error.
+9. The AI answers in JSON and checks itself: `observed` (what it sees) and `sure`
+   (true or false). When `sure` is false, FocusGate closes nothing and gives no study
+   credit; the verdict is saved as unknown.
 
 ## Build from source
 
@@ -95,7 +98,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.2.0.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.2.1.exe`.
 
 Run from source:
 

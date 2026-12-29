@@ -141,6 +141,44 @@ def test_nudge_prompt_carries_buttons_payload(tmp_path):
     assert h2.prompts == []
 
 
+def test_unsure_ai_verdict_does_not_close_and_gives_no_credit(tmp_path):
+    from focusgate.ai.functions import parse_classification
+
+    verdict = parse_classification(
+        '{"on_task": false, "confidence": 0.9, "category": "distraction", "evidence": "maybe a game", '
+        '"observed": "a blurry screen", "sure": false}', "vision")
+    ai = FakeAI(result=verdict)
+    shot = Screenshot(jpeg=b"jpeg", width=10, height=10, is_black=False)
+    h = Harness(tmp_path, RulesConfig(custom_nudges=["Back."]), ai, screenshot=shot)
+    h.win = ActiveWindow(hwnd=7, pid=8, exe="chrome.exe", title="Untitled")
+    h.engine._step()
+    assert ai.classify_calls == 1
+    assert h.enforced == [] and h.notified == []
+    snap = h.engine.snapshot()
+    assert snap["last_result"]["on_task"] is True
+    assert snap["last_result"]["category"] == "unknown"
+    assert snap["last_result"]["evidence"] == "AI not sure: a blurry screen"
+    h.now[0] += 15
+    h.engine._step()
+    assert h.state.data.goal_seconds == 0.0  # confidence 0 -> no study credit
+    assert h.enforced == [] and h.notified == []
+
+
+def test_sure_ai_verdict_still_closes_and_credits(tmp_path):
+    from focusgate.ai.functions import parse_classification
+
+    verdict = parse_classification(
+        '{"on_task": false, "confidence": 0.95, "category": "distraction", "evidence": "Steam store page", '
+        '"observed": "Steam summer sale page", "sure": true}', "vision")
+    ai = FakeAI(result=verdict)
+    shot = Screenshot(jpeg=b"jpeg", width=10, height=10, is_black=False)
+    h = Harness(tmp_path, RulesConfig(custom_nudges=["Back."]), ai, screenshot=shot)
+    h.win = ActiveWindow(hwnd=7, pid=8, exe="chrome.exe", title="Steam Summer Sale")
+    h.engine._step()
+    assert h.enforced == [(7, 8, "chrome.exe", "close", False)]
+    assert h.engine.snapshot()["last_result"]["observed"] == "Steam summer sale page"
+
+
 # ---------------------------------------------------------------- AI verdict cache
 def test_ai_verdict_is_cached_for_same_app_and_title(tmp_path):
     ai = FakeAI(result=Classification(on_task=True, confidence=0.9, category="study", evidence="Notes", source="vision"))

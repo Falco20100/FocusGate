@@ -32,6 +32,32 @@ def test_parse_classification_normalises():
     assert c3.on_task is False
 
 
+def test_parse_classification_self_check_fields():
+    from focusgate.ai.functions import classify_system_prompt
+
+    prompt = classify_system_prompt("Calculus", [], [])
+    assert '"observed"' in prompt and '"sure"' in prompt
+    assert "set sure to false" in prompt
+
+    # new fields parsed, defaults when a model omits them
+    c = parse_classification(
+        '{"on_task": true, "confidence": 0.9, "category": "study", "evidence": "notes", '
+        '"observed": "one note page with integrals", "sure": true}', "vision")
+    assert c.sure is True and c.observed == "one note page with integrals"
+    old = parse_classification('{"on_task": false, "confidence": 0.9, "category": "distraction", "evidence": "game"}', "title")
+    assert old.sure is True and old.observed == "" and old.on_task is False
+    # unsure verdict never blocks and earns no credit
+    unsure = parse_classification(
+        '{"on_task": false, "confidence": 0.9, "category": "distraction", "evidence": "looks like a game", '
+        '"observed": "a window with colourful figures", "sure": false}', "vision")
+    assert unsure.sure is False and unsure.on_task is True
+    assert unsure.category == "unknown" and unsure.confidence == 0.0
+    assert unsure.evidence == "AI not sure: a window with colourful figures"
+    assert unsure.observed == "a window with colourful figures"
+    unsure_text = parse_classification('{"on_task": false, "confidence": 0.8, "category": "distraction", "evidence": "x", "sure": "false"}', "title")
+    assert unsure_text.sure is False and unsure_text.on_task is True
+
+
 def test_resolve_model_strings():
     assert resolve_model(ProviderConfig(preset="ollama", model="llama3.2")) == "ollama_chat/llama3.2"
     assert resolve_model(ProviderConfig(preset="ollama", model="ollama_chat/qwen2.5vl:3b")) == "ollama_chat/qwen2.5vl:3b"

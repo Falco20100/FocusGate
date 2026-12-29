@@ -275,6 +275,8 @@ class Classification(BaseModel):
     category: Category
     evidence: str
     source: Literal["vision", "title", "ocr", "rules", "fallback"] = "vision"
+    observed: str = ""
+    sure: bool = True
 
 
 class Nudge(BaseModel):

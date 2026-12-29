@@ -17,7 +17,7 @@ from ..core.models import Classification, Nudge, ProviderConfig
 from . import runtime
 from .runtime import AIError, VisionUnsupported
 
-_MAX_TOKENS = 220
+_MAX_TOKENS = 280
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
@@ -54,6 +54,9 @@ def classify_system_prompt(
         "If the task itself is about one of those topics, judge by the specific content.\n"
         "If the screen shows no clear activity or is unreadable, use category unknown and "
         "set on_task to true.\n"
+        "Check your own answer: set sure to false when the screen is unclear, when only the "
+        "window title is known and it is ambiguous, or when the activity could be study and "
+        "distraction at the same time. When sure is false, the app does not close anything.\n"
     )
     context = (context or "").strip()
     if context:
@@ -67,7 +70,9 @@ def classify_system_prompt(
         "Reply with ONE JSON object and nothing else, with exactly these keys:\n"
         "{\"on_task\": true or false, \"confidence\": number from 0 to 1, "
         "\"category\": \"study\" or \"neutral\" or \"distraction\" or \"unknown\", "
-        "\"evidence\": \"one short sentence about what you saw\"}"
+        "\"evidence\": \"one short sentence about what you saw\", "
+        "\"observed\": \"what is actually visible on screen, at most 15 words\", "
+        "\"sure\": true or false}"
     )
     return prompt
 
@@ -139,8 +144,17 @@ def parse_classification(text: str, source: str) -> Classification:
     if category == "distraction":
         on_task = False
     evidence = str(data.get("evidence", "")).strip()[:200] or "No reason given."
+    observed = str(data.get("observed", "")).strip()[:200]
+    sure = _as_bool(data.get("sure", True)) if "sure" in data else True
+    if not sure:
+        # The model checked itself and is not sure: do not close anything and give no credit.
+        on_task = True
+        confidence = 0.0
+        category = "unknown"
+        evidence = ("AI not sure: " + (observed or evidence))[:200]
     return Classification(
-        on_task=on_task, confidence=confidence, category=category, evidence=evidence, source=source
+        on_task=on_task, confidence=confidence, category=category, evidence=evidence,
+        source=source, observed=observed, sure=sure,
     )
 
 

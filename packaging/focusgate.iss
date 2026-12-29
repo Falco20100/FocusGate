@@ -2,7 +2,7 @@
 ; Build after PyInstaller: dist\FocusGate\ must exist.
 
 #define MyAppName "FocusGate"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 #define MyAppPublisher "FocusGate (open source, MIT)"
 #define MyAppExeName "FocusGate.exe"
 #define MyAppUrl "https://github.com/Falco20100/FocusGate"
@@ -30,7 +30,7 @@ LicenseFile=..\LICENSE
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.2.1.0
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=FocusGate Setup
 

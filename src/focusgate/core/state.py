@@ -145,6 +145,8 @@ class StudyState:
         source: str,
         app: str,
         credit: bool = True,
+        observed: str = "",
+        sure: bool = True,
     ) -> list[str]:
         """Record one classification. Returns event names (e.g. goal_reached)."""
         events = self.refresh(now)
@@ -177,6 +179,8 @@ class StudyState:
             "evidence": str(evidence)[:200],
             "source": source,
             "app": app,
+            "observed": str(observed)[:200],
+            "sure": bool(sure),
         }
         self._save()
         return events

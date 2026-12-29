@@ -540,3 +540,27 @@ than write-then-delete.
 Tests: tests/test_features.py covers lock, budgets, schedule, warning flow (close now,
 feedback cancel, timer), cache, site awareness, bridge HTTP, review, presets, backup
 round trip and old DB migration. Version 1.2.0.
+
+---
+
+## 18. v1.2.1: AI self-check in the JSON answer
+
+The classify prompt already required JSON. It now asks for two more keys:
+
+- `observed`: what is actually visible on screen, at most 15 words.
+- `sure`: true or false. The prompt tells the model to set it to false when the
+  screen is unclear, only an ambiguous window title is known, or the activity could
+  be both study and distraction.
+
+`parse_classification` reads both fields (both default safely when a model omits
+ them) and normalises an unsure answer to on_task true, category unknown,
+ confidence 0.0, evidence 'AI not sure: ...'. Such a verdict closes nothing and earns
+ no study credit. `observed` and `sure` are stored in the last result.
+
+Why not a full self-grade? Small local models are poorly calibrated at rating their
+own correctness, and longer JSON raises parse failures and latency. A single boolean
+safety gate uses the self-check where it helps: fewer wrong closes.
+
+Checked: unit tests for parsing, defaults, unsure and sure flows; live Ollama
+llama3.2:1b title mode returned observed+sure for two titles (Steam sale: sure false
+-> unknown, no close; calculus lecture on YouTube: study, sure true).

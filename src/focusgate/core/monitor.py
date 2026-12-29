@@ -335,6 +335,8 @@ class MonitorEngine:
                 evidence=str(verdict.get("evidence", "")),
                 source=str(verdict.get("source", "vision")),
                 app=win.exe or "unknown", credit=credit,
+                observed=str(verdict.get("observed", "")),
+                sure=bool(verdict.get("sure", True)),
             )
             self._log_events(events, now)
             goal_pending = self.state.data.goal_met_pending_confirm
