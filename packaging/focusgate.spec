@@ -2,6 +2,7 @@
 """PyInstaller spec: one-dir bundle dist/FocusGate/FocusGate.exe."""
 
 from pathlib import Path
+import importlib.util
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
@@ -29,6 +30,8 @@ hiddenimports = [
 ]
 # winrt / OCR modules loaded at runtime
 hiddenimports += [
+    "tiktoken_ext",
+    "tiktoken_ext.openai_public",
     "winsdk.windows.media.ocr",
     "winsdk.windows.graphics.imaging",
     "winsdk.windows.storage.streams",
@@ -43,6 +46,14 @@ hiddenimports += [
 ]
 
 datas = []
+# tiktoken finds its plugins by scanning tiktoken_ext.__path__ and needs the
+# BPE files offline, so ship both as plain files.
+_spec = importlib.util.find_spec("tiktoken_ext")
+for _dir in (_spec.submodule_search_locations or []) if _spec else []:
+    datas.append((str(Path(_dir) / "openai_public.py"), "tiktoken_ext"))
+_cache = ROOT / "packaging" / "tiktoken_cache"
+if _cache.is_dir():
+    datas += [(str(p), "tiktoken_cache") for p in _cache.iterdir() if p.is_file()]
 for pkg in ("litellm", "langfuse", "openai", "tiktoken", "certifi"):
     datas += _try(collect_data_files, pkg)
 for dist in (

@@ -24,8 +24,10 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.0.0.exe`. It installs for the current user (no admin rights),
-adds Start Menu shortcuts and an uninstaller. Python is not required.
+Run `FocusGate-Setup-1.0.0.exe` (about 110 MB). It installs for the current user
+(no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
+required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
+and the Windows OCR runtime).
 
 First run: open **AI Provider**, choose your provider and model, press
 **Test Connection**, then **Save settings**. Then check **Rules & Intervals** and press
@@ -81,7 +83,11 @@ Run from source:
 .venv\Scripts\python.exe -m focusgate            # window + tray
 .venv\Scripts\python.exe -m focusgate --tray     # start hidden in the tray
 .venv\Scripts\python.exe -m focusgate --diagnose # environment check
+.venv\Scripts\python.exe -m focusgate --selftest # one real classification with the saved settings
 ```
+
+`FocusGate.exe` accepts the same flags. In the windowed exe, `--diagnose` and
+`--selftest` also write `logs\diagnose.txt` / `logs\selftest.json` in the data folder.
 
 Tests: `.venv\Scripts\python.exe -m pytest` (no network, fake provider).
 
@@ -108,7 +114,8 @@ src/focusgate/
   win/     capture, active window, enforcer, OCR, toast, startup
   ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/privacy)
   app.py   controller, tray, Qt application
-packaging/ entry.py, focusgate.spec (PyInstaller), focusgate.iss (Inno Setup), assets
+packaging/ entry.py, focusgate.spec (PyInstaller), focusgate.iss (Inno Setup), assets,
+           tiktoken_cache/ (bundled BPE files so token counting works offline)
 scripts/   build.ps1, make_icon.py, live_check.py (real desktop smoke test), spike_tinyllm.py
 tests/     pytest suite (no network)
 docs/PLAN.md  approved design plan and decisions

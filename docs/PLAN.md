@@ -448,3 +448,23 @@ light theme only, English only.
 | Capturing protected/DRM content gives a black frame | Wrong classification | Detect near-black frame + no title change -> treat as "unknown", do not block |
 | AI false positive closes real work | Bad UX | Confidence threshold, allowed list, Close default (setting), nudge log to review, "that was on-task" feedback button that adds the app to Allowed |
 | User can kill the app / Task Manager | Limits of self-management | Stated in README; not a security boundary |
+
+---
+
+## 15. Outcome (built and verified)
+
+- tinyllm PyPI 0.1.1 does not run (missing `smartpy`, old `langchain` imports). The app
+  pins tinyllm GitHub `main` at commit `82d1973`, adds `src/smartpy` as a tiny
+  compatibility shim, and pins `langfuse==2.60.10` (2.x API, tracing disabled).
+- tinyllm vision input works through `LiteLLM` + `Message`/`Image`; verified against
+  Ollama `qwen2.5vl:3b` (real screenshot -> correct distraction verdict) and text via
+  `llama3.2:1b` (title mode and real Windows OCR).
+- Unit tests: 36 pass (no network). Live desktop check (`scripts/live_check.py`): real
+  capture, real OCR, toast shown, minimize/close on a real window, protected process
+  skipped, engine loop classifies and stubs enforcement.
+- Bundle: PyInstaller onedir, 368 MB (LiteLLM proxy, Sphinx docs, Qt WebEngine/QML and
+  optional cloud SDKs are trimmed). Installer: `FocusGate-Setup-1.0.0.exe`, 110 MB.
+- Installer check: silent per-user install, Start Menu shortcuts, installed exe
+  `--diagnose` and `--selftest` pass, silent uninstall removes program and shortcuts.
+- The "that was on-task" feedback button from the risk table is not in v1; the
+  Allowed list and the nudge log cover the same need for now.

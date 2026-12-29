@@ -64,9 +64,10 @@ begin
     DataDir := ExpandConstant('{userappdata}\FocusGate');
     if DirExists(DataDir) then
     begin
-      if MsgBox('Do you also want to delete your FocusGate data?' + #13#10 +
+      { A silent uninstall keeps the data. }
+      if SuppressibleMsgBox('Do you also want to delete your FocusGate data?' + #13#10 +
                 '(settings, history, attached proof files and saved API key)' + #13#10#13#10 +
-                'Choose No to keep them for a later reinstall.', mbConfirmation, MB_YESNO) = IDYES then
+                'Choose No to keep them for a later reinstall.', mbConfirmation, MB_YESNO, IDNO) = IDYES then
         DelTree(DataDir, True, True, True);
     end;
   end;

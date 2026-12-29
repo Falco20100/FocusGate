@@ -7,6 +7,7 @@ LiteLLM settings. No other app code knows how a provider is addressed.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from .. import paths
@@ -88,8 +89,24 @@ def apply_env(provider: ProviderConfig, api_key: str) -> None:
             os.environ["OPENAI_BASE_URL"] = base
 
 
+def _configure_tiktoken_cache() -> None:
+    """Point tiktoken at the bundled encoding files so it works offline."""
+    if os.environ.get("TIKTOKEN_CACHE_DIR"):
+        return
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "tiktoken_cache")
+    candidates.append(Path(__file__).resolve().parents[3] / "packaging" / "tiktoken_cache")
+    for candidate in candidates:
+        if candidate.is_dir() and any(candidate.iterdir()):
+            os.environ["TIKTOKEN_CACHE_DIR"] = str(candidate)
+            return
+
+
 def write_tinyllm_config() -> Path:
     """Write runtime/tinyllm.yaml (no secrets inside) and point tinyllm at it."""
+    _configure_tiktoken_cache()
     # Never let a stray Langfuse configuration turn on tracing.
     for var in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
         os.environ.pop(var, None)
