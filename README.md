@@ -17,17 +17,23 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
   model name, input mode (Auto / Vision / OCR / window title), Test Connection.
 - **Rules & Intervals**: random interval min/max, allowed apps, blocked apps and title
   words, action (Close by default, Minimize optional), Strict mode, study goal, break
-  length, custom nudges, task description.
+  length, custom nudges, task description, warning before closing, AI verdict cache,
+  daily budgets (app=minutes per day), study hours (only check between HH:MM and HH:MM).
 - **Context & Habits**: a study context form (current focus, subjects, on-task apps and
   sites, temptations, notes, nudge tone), a feedback form that teaches per-app rules
-  ("Discord is on-task for me"), and a table of habits learned from recent checks.
+  ("Discord is on-task for me"), a table of habits learned from recent checks, and
+  study presets (task + allowed apps + goal) that switch from the dashboard or tray.
+- **Review**: focus time today and this week, a 7-day bar chart, on-task share, top
+  distractions and best focus hours, built from local check counts.
 - **Privacy & System**: local-first data in `%APPDATA%\FocusGate`, screenshots never
-  saved to disk, start with Windows, export/import settings, clear history.
+  saved to disk, browser extension bridge, commitment lock with a bypass log, start
+  with Windows, export/import all data (settings, context, feedback, presets, habits),
+  clear history.
 - **Tray**: status, pause with a typed reason (15/30/60 min), resume, lock now, quit.
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.1.0.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.2.0.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -52,8 +58,11 @@ for your Windows account.
 1. The monitor thread waits a random delay between the minimum and maximum interval.
 2. It reads the active window and takes one downscaled screenshot into memory.
 3. Fast rules run first: allowed apps are on-task, blocked apps/title words are
-   distractions, and apps you gave feedback about use the learned verdict. Everything
-   else goes to the AI.
+   distractions, and apps you gave feedback about use the learned verdict. A blocked
+   title word also matches the active tab address when the browser extension sends it.
+   A daily budget turns an on-task app into a distraction when its minutes are used up.
+   Outside your study hours FocusGate takes no checks. Everything else goes to the AI
+   (reusing the last AI answer for the same app and title for a few minutes).
 4. Input mode **Auto** uses vision for multimodal model names, OCR (Windows built-in
    OCR) for text-only models, and falls back to the window title. A model that rejects
    images is downgraded automatically.
@@ -61,9 +70,12 @@ for your Windows account.
    **Context & Habits** form, your feedback rules, and a short summary of observed
    habits (for example "steam.exe was on-task in 0 of 2 checks"). Each check is also
    added to the local habit counts. The nudge prompt uses your chosen tone.
-6. On a distraction the window is closed (`WM_CLOSE`, optional Strict mode) or
-   minimized, and a Windows toast plus an optional on-screen banner show the nudge.
-   System windows (`explorer.exe`, FocusGate itself, and others) are never touched.
+6. On a distraction a banner can wait a few seconds first (warning before closing,
+   10 s by default): **Close now**, or **That was on-task** to cancel and teach the app.
+   Then the window is closed (`WM_CLOSE`, optional Strict mode) or minimized, and a
+   Windows toast (with a **That was on-task** button) plus an optional on-screen banner
+   with the same button show the nudge. System windows (`explorer.exe`, FocusGate
+   itself, and others) are never touched.
 7. On-task, confident checks add the elapsed time to the goal. When the goal is met,
    checks stop until you press **I finished my task** (a note plus an optional local
    proof file). That starts the break timer. The same button unlocks a break early
@@ -83,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.1.0.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.2.0.exe`.
 
 Run from source:
 
@@ -98,6 +110,20 @@ Run from source:
 `--selftest` also write `logs\diagnose.txt` / `logs\selftest.json` in the data folder.
 
 Tests: `.venv\Scripts\python.exe -m pytest` (no network, fake provider).
+
+## Browser extension (optional)
+
+The `browser-extension` folder holds **FocusGate Bridge**, a small Chrome/Edge
+(Manifest V3) extension. It sends the address and title of the active tab to
+FocusGate on `http://127.0.0.1:8765`, so blocked words can match the real site and
+the AI prompt gets a line `Active browser page: ...`.
+
+1. Start FocusGate. The bridge is on by default (check **Privacy & System**).
+2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
+3. Press **Load unpacked** and select the `browser-extension` folder.
+4. Pin the extension and open its popup to see the connection status.
+
+Steps and notes are also in `browser-extension/README.md`.
 
 ## Notes on tinyllm
 
@@ -117,10 +143,12 @@ branch (commit `82d1973`) and adds:
 
 ```
 src/focusgate/
-  core/    config, secrets (DPAPI), state machine, rules, history, db (context SQLite), monitor engine
+  core/    config, secrets (DPAPI), state machine, rules, history, db (context SQLite),
+           lock (commitment passphrase), browser_bridge (extension localhost server), monitor engine
   ai/      tinyllm runtime config, prompts + tinyllm calls, mode selection
   win/     capture, active window, enforcer, OCR, toast, startup
-  ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/context/privacy)
+  ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/context/review/privacy)
+browser-extension/  FocusGate Bridge (Chrome/Edge MV3 extension: active tab address + title)
   app.py   controller, tray, Qt application
 packaging/ entry.py, focusgate.spec (PyInstaller), focusgate.iss (Inno Setup), assets,
            tiktoken_cache/ (bundled BPE files so token counting works offline)
@@ -135,9 +163,15 @@ docs/PLAN.md  approved design plan and decisions
 - Screenshots exist only in memory during an AI call and are never written to disk.
 - API keys are encrypted with Windows DPAPI (per Windows user account).
 - History stores metadata only: time, app, verdict, action, nudge text, proof notes.
-- `focusgate.db` (SQLite) stores the context form, feedback lines, and per-app check
-  counts (app, verdict, confidence, source). Window titles and OCR text are not stored.
-  You can delete a single app, all habits, or all feedback on the Context page.
+- `focusgate.db` (SQLite) stores the context form, feedback lines, study presets, and
+  per-app check counts with on-task seconds (app, verdict, confidence, source). Window
+  titles, tab addresses and OCR text are not stored in the database. You can delete a
+  single app, all habits, or all feedback on the Context page.
+- The browser extension talks only to `http://127.0.0.1:8765` on this PC. FocusGate
+  keeps only the newest tab report in memory; it does not store the address.
+- The commitment lock stores a salted PBKDF2 hash of your passphrase, not the
+  passphrase itself. Passphrase use, quitting while locked, and unclean exits are
+  listed in the bypass log on the Privacy page.
 
 ## Limits
 

@@ -175,6 +175,39 @@ class ContextPage(QWidget):
         habits_buttons.addStretch(1)
         habits_card.body.addLayout(habits_buttons)
         root.addWidget(habits_card)
+
+        # ---------------------------------------------------------- study presets
+        preset_card = Card(
+            "Study presets",
+            "Save your current task, allowed apps and study goal as a preset. Switch presets in one click from the "
+            "dashboard or the tray menu, for example 'Math class' and 'English essay'.",
+        )
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        self.preset_name = QLineEdit()
+        self.preset_name.setPlaceholderText("Preset name, e.g. Math class")
+        preset_row.addWidget(self.preset_name, 1)
+        save_preset_btn = QPushButton("Save current task and rules as preset")
+        save_preset_btn.setObjectName("primary")
+        save_preset_btn.clicked.connect(self._save_preset)
+        preset_row.addWidget(save_preset_btn)
+        preset_card.body.addLayout(preset_row)
+        self.preset_msg = QLabel("")
+        self.preset_msg.setWordWrap(True)
+        preset_card.body.addWidget(self.preset_msg)
+        self.preset_list = QListWidget()
+        self.preset_list.setMaximumHeight(118)
+        preset_card.body.addWidget(self.preset_list)
+        preset_buttons = QHBoxLayout()
+        use_preset_btn = QPushButton("Use selected preset")
+        use_preset_btn.clicked.connect(self._use_preset)
+        preset_buttons.addWidget(use_preset_btn)
+        del_preset_btn = QPushButton("Delete selected preset")
+        del_preset_btn.clicked.connect(self._delete_preset)
+        preset_buttons.addWidget(del_preset_btn)
+        preset_buttons.addStretch(1)
+        preset_card.body.addLayout(preset_buttons)
+        root.addWidget(preset_card)
         root.addStretch(1)
 
         self.load_form()
@@ -262,6 +295,41 @@ class ContextPage(QWidget):
         self._show(self.fb_msg, "All learned habits and feedback are deleted. Your context form is kept.", True)
         self.refresh()
 
+    # ------------------------------------------------------------------ presets
+    def _selected_preset_id(self) -> int | None:
+        item = self.preset_list.currentItem()
+        if item is None:
+            return None
+        data = item.data(Qt.UserRole)
+        return int(data) if data is not None else None
+
+    def _save_preset(self) -> None:
+        cfg = self.ctrl.config
+        ok, message = self.ctrl.save_preset(
+            self.preset_name.text(), cfg.task_description, cfg.rules.allowed_apps, cfg.rules.goal_minutes
+        )
+        self._show(self.preset_msg, message, ok)
+        if ok:
+            self.preset_name.clear()
+            self.refresh()
+
+    def _use_preset(self) -> None:
+        pid = self._selected_preset_id()
+        if pid is None:
+            self._show(self.preset_msg, "Select a preset in the list first.", False)
+            return
+        ok, message = self.ctrl.apply_preset(pid)
+        self._show(self.preset_msg, message, ok)
+
+    def _delete_preset(self) -> None:
+        pid = self._selected_preset_id()
+        if pid is None:
+            self._show(self.preset_msg, "Select a preset in the list first.", False)
+            return
+        self.ctrl.delete_preset(pid)
+        self._show(self.preset_msg, "Preset deleted.", True)
+        self.refresh()
+
     @staticmethod
     def _show(label: QLabel, text: str, ok: bool) -> None:
         label.setText(text)
@@ -273,11 +341,25 @@ class ContextPage(QWidget):
     def refresh(self) -> None:
         habits = self.ctrl.db.habits(limit=12)
         corrections = self.ctrl.db.list_corrections(limit=30)
+        presets = self.ctrl.list_presets()
         signature = (tuple((h["app"], h["checks"], h["on_task"], h["distracted"]) for h in habits),
-                     tuple((c["id"], c["verdict"], c["note"]) for c in corrections))
+                     tuple((c["id"], c["verdict"], c["note"]) for c in corrections),
+                     tuple((p["id"], p["name"], p["task"], p["goal_minutes"]) for p in presets))
         if signature == self._signature:
             return
         self._signature = signature
+
+        # presets list
+        self.preset_list.clear()
+        for p in presets:
+            apps = ", ".join(p["allowed_apps"]) or "no extra allowed apps"
+            item = QListWidgetItem(
+                f"{p['name']}  ->  {p['task'] or '(same task)'}  |  goal {p['goal_minutes']} min  |  {apps}"
+            )
+            item.setData(Qt.UserRole, p["id"])
+            self.preset_list.addItem(item)
+        if not presets:
+            self.preset_list.addItem(QListWidgetItem("No presets yet. Name one above and save it."))
 
         # feedback list
         self.feedback_list.clear()

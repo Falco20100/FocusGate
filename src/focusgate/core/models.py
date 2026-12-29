@@ -76,11 +76,51 @@ PRESETS: dict[str, ProviderPreset] = {
         model_placeholder="llama-3.3-70b-versatile", needs_key=True, is_local=False,
         litellm_prefix="groq/",
     ),
+    "dashscope": ProviderPreset(
+        key="dashscope", label="Qwen / Alibaba DashScope",
+        base_url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        model_placeholder="qwen-plus", needs_key=True, is_local=False, openai_compatible=True,
+    ),
     "custom": ProviderPreset(
         key="custom", label="Custom (OpenAI-compatible)", base_url="http://127.0.0.1:8000/v1",
         model_placeholder="model-name", needs_key=False, is_local=False, openai_compatible=True,
     ),
 }
+
+
+def _parse_hhmm(text: str) -> int:
+    """'08:30' -> minutes since midnight. Raises ValueError on bad input."""
+    value = str(text or "").strip()
+    parts = value.split(":")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Time '{value}' must look like HH:MM, for example 08:00.")
+    hour, minute = int(parts[0]), int(parts[1])
+    if hour > 23 or minute > 59:
+        raise ValueError(f"Time '{value}' is not a valid time of day.")
+    return hour * 60 + minute
+
+
+def parse_budgets(entries: list[str]) -> dict[str, int]:
+    """Parse ['steam.exe=30', ...] into {'steam.exe': 30}. Raises ValueError."""
+    budgets: dict[str, int] = {}
+    for raw in entries or []:
+        text = str(raw).strip()
+        if not text:
+            continue
+        if "=" not in text:
+            raise ValueError(f"Budget '{text}' must look like app=minutes per day, for example steam.exe=30.")
+        app, _, mins = text.partition("=")
+        name = app.strip().lower()
+        try:
+            minutes = int(mins.strip())
+        except ValueError as exc:
+            raise ValueError(f"Budget '{text}' needs a whole number of minutes after '='.") from exc
+        if not name:
+            raise ValueError(f"Budget '{text}' has no app name.")
+        if minutes < 1 or minutes > 720:
+            raise ValueError(f"Budget for {name} must be between 1 and 720 minutes per day.")
+        budgets[name] = minutes
+    return budgets
 
 
 class ProviderConfig(BaseModel):
@@ -117,6 +157,12 @@ class RulesConfig(BaseModel):
     custom_nudges: list[str] = Field(default_factory=list)
     show_overlay: bool = True
     fallback_keywords: list[str] = Field(default_factory=lambda: list(DEFAULT_FALLBACK_KEYWORDS))
+    close_warning_s: int = 10
+    ai_cache_minutes: int = 10
+    budgets: list[str] = Field(default_factory=list)
+    schedule_enabled: bool = False
+    schedule_start: str = "08:00"
+    schedule_end: str = "22:00"
 
     @field_validator("interval_min_s", "interval_max_s")
     @classmethod
@@ -159,6 +205,32 @@ class RulesConfig(BaseModel):
             raise ValueError("Nudge cooldown must be between 0 and 600 seconds.")
         return value
 
+    @field_validator("close_warning_s")
+    @classmethod
+    def _warning_range(cls, value: int) -> int:
+        if value < 0 or value > 60:
+            raise ValueError("Close warning must be between 0 and 60 seconds.")
+        return value
+
+    @field_validator("ai_cache_minutes")
+    @classmethod
+    def _cache_range(cls, value: int) -> int:
+        if value < 0 or value > 120:
+            raise ValueError("AI cache time must be between 0 and 120 minutes.")
+        return value
+
+    @field_validator("budgets")
+    @classmethod
+    def _clean_budgets(cls, value: list[str]) -> list[str]:
+        parsed = parse_budgets(value)
+        return [f"{app}={minutes}" for app, minutes in parsed.items()]
+
+    @field_validator("schedule_start", "schedule_end")
+    @classmethod
+    def _schedule_time(cls, value: str) -> str:
+        minutes = _parse_hhmm(value)
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
     @field_validator("blocked", "allowed_apps", "custom_nudges", "fallback_keywords")
     @classmethod
     def _clean_list(cls, value: list[str]) -> list[str]:
@@ -174,6 +246,17 @@ class RulesConfig(BaseModel):
 
 class SystemConfig(BaseModel):
     start_with_windows: bool = False
+    browser_bridge_enabled: bool = True
+    browser_bridge_port: int = 8765
+    lock_enabled: bool = False
+    lock_hash: str = ""
+
+    @field_validator("browser_bridge_port")
+    @classmethod
+    def _port_range(cls, value: int) -> int:
+        if value < 1024 or value > 65535:
+            raise ValueError("Browser bridge port must be between 1024 and 65535.")
+        return value
 
 
 class AppConfig(BaseModel):

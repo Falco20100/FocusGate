@@ -129,6 +129,24 @@ class RulesPage(QWidget):
             "Wait this long before acting on or nudging about the same app again.",
         ), 1)
         action_card.body.addLayout(row2)
+
+        row2b = QHBoxLayout()
+        row2b.setSpacing(14)
+        self.close_warning = QSpinBox()
+        self.close_warning.setRange(0, 60)
+        self.close_warning.setSuffix(" s")
+        row2b.addWidget(form_row(
+            "Warning before closing", self.close_warning,
+            "Show a banner with 'Close now' and 'That was on-task' for this many seconds. 0 = close at once.",
+        ), 1)
+        self.ai_cache = QSpinBox()
+        self.ai_cache.setRange(0, 120)
+        self.ai_cache.setSuffix(" min")
+        row2b.addWidget(form_row(
+            "Reuse an AI verdict", self.ai_cache,
+            "For the same app and window title, reuse the last AI answer for this long. Saves time and API cost. 0 = always ask.",
+        ), 1)
+        action_card.body.addLayout(row2b)
         root.addWidget(action_card)
 
         # ---------------------------------------------------------- goal & reward
@@ -163,6 +181,49 @@ class RulesPage(QWidget):
         goal_hint.setWordWrap(True)
         goal_card.body.addWidget(goal_hint)
         root.addWidget(goal_card)
+
+        # ---------------------------------------------------------- budgets & hours
+        limit_card = Card(
+            "Daily budgets and study hours",
+            "A budget allows an app only for a few minutes per day. Study hours limit when FocusGate checks at all.",
+        )
+        budget_lbl = QLabel("Daily budgets: app=minutes per day")
+        budget_lbl.setStyleSheet("font-weight: 600;")
+        limit_card.body.addWidget(budget_lbl)
+        self.budgets = ListEditor(
+            placeholder="e.g. steam.exe=30 or chrome.exe=45",
+            hint="App process name, equals sign, minutes per day. When the budget is used up, the app becomes a distraction until midnight. Applies to apps that would otherwise be on-task (allowed list, feedback, or AI).",
+        )
+        limit_card.body.addWidget(self.budgets)
+
+        sched_row = QHBoxLayout()
+        sched_row.setSpacing(14)
+        sched_box = QVBoxLayout()
+        sched_lbl = QLabel("Only check during study hours")
+        sched_lbl.setStyleSheet("font-weight: 600;")
+        sched_box.addWidget(sched_lbl)
+        self.schedule_toggle = Toggle(False)
+        tog_row = QHBoxLayout()
+        tog_row.addWidget(self.schedule_toggle)
+        tog_row.addStretch(1)
+        sched_box.addLayout(tog_row)
+        sched_box.addStretch(1)
+        sched_row.addLayout(sched_box, 1)
+        self.schedule_start = QLineEdit()
+        self.schedule_start.setPlaceholderText("08:00")
+        sched_row.addWidget(form_row("From (HH:MM)", self.schedule_start), 1)
+        self.schedule_end = QLineEdit()
+        self.schedule_end.setPlaceholderText("22:00")
+        sched_row.addWidget(form_row("To (HH:MM)", self.schedule_end), 1)
+        limit_card.body.addLayout(sched_row)
+        sched_hint = QLabel(
+            "Outside these hours FocusGate takes no checks. The dashboard shows when checks resume. "
+            "Overnight ranges work too, for example 22:00 to 06:00."
+        )
+        sched_hint.setObjectName("hint")
+        sched_hint.setWordWrap(True)
+        limit_card.body.addWidget(sched_hint)
+        root.addWidget(limit_card)
 
         # ---------------------------------------------------------- task and nudges
         nudge_card = Card("Task and nudge messages")
@@ -213,10 +274,16 @@ class RulesPage(QWidget):
         self.strict.setChecked(r.strict_mode)
         self.confidence.setValue(r.confidence_threshold)
         self.cooldown.setValue(r.nudge_cooldown_s)
+        self.close_warning.setValue(r.close_warning_s)
+        self.ai_cache.setValue(r.ai_cache_minutes)
         self.goal.setValue(r.goal_minutes)
         self.reward.setValue(r.reward_minutes)
         self.overlay.setChecked(r.show_overlay)
         self.nudges.set_values(r.custom_nudges)
+        self.budgets.set_values(r.budgets)
+        self.schedule_toggle.setChecked(r.schedule_enabled)
+        self.schedule_start.setText(r.schedule_start)
+        self.schedule_end.setText(r.schedule_end)
 
     def _reset_defaults(self) -> None:
         self._load_rules(RulesConfig())
@@ -235,9 +302,15 @@ class RulesPage(QWidget):
                 reward_minutes=int(self.reward.value()),
                 confidence_threshold=float(self.confidence.value()),
                 nudge_cooldown_s=int(self.cooldown.value()),
+                close_warning_s=int(self.close_warning.value()),
+                ai_cache_minutes=int(self.ai_cache.value()),
                 custom_nudges=self.nudges.values(),
                 show_overlay=bool(self.overlay.isChecked()),
                 fallback_keywords=list(DEFAULT_FALLBACK_KEYWORDS),
+                budgets=self.budgets.values(),
+                schedule_enabled=bool(self.schedule_toggle.isChecked()),
+                schedule_start=self.schedule_start.text().strip() or "08:00",
+                schedule_end=self.schedule_end.text().strip() or "22:00",
             )
         except Exception as exc:
             self._show(self._clean_error(exc), ok=False)

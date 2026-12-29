@@ -51,6 +51,7 @@ class PersistedState(BaseModel):
     pause_reason: str | None = None
     last_check_ts: float | None = None
     last_result: dict | None = None
+    clean_shutdown: bool = True
 
 
 class StudyState:
@@ -239,6 +240,16 @@ class StudyState:
         self.data.last_check_ts = None
         self._save()
         return ["locked"]
+
+    # ------------------------------------------------------------------ session markers
+    def mark_running(self) -> None:
+        """Remember that a session is active (used to spot unclean exits)."""
+        self.data.clean_shutdown = False
+        self._save()
+
+    def mark_clean(self) -> None:
+        self.data.clean_shutdown = True
+        self._save()
 
     # ------------------------------------------------------------------ view
     def snapshot(self, now: float) -> dict:

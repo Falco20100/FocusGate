@@ -10,18 +10,20 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from .dialogs import PauseDialog
+from .dialogs import PauseDialog, ask_passphrase
 from .icons import logo_pixmap
 from .pages.context import ContextPage
 from .pages.dashboard import DashboardPage
 from .pages.privacy import PrivacyPage
 from .pages.provider import ProviderPage
+from .pages.review import ReviewPage
 from .pages.rules import RulesPage
 from .theme import QSS
 from .widgets import StatusPill
@@ -31,6 +33,7 @@ NAV_ITEMS = [
     ("provider", "AI Provider"),
     ("rules", "Rules && Intervals"),
     ("context", "Context && Habits"),
+    ("review", "Review"),
     ("privacy", "Privacy && System"),
 ]
 
@@ -121,6 +124,7 @@ class MainWindow(QMainWindow):
         self._pages["provider"] = ProviderPage(ctrl)
         self._pages["rules"] = RulesPage(ctrl)
         self._pages["context"] = ContextPage(ctrl)
+        self._pages["review"] = ReviewPage(ctrl)
         self._pages["privacy"] = PrivacyPage(ctrl)
         for key, _ in NAV_ITEMS:
             self.stack.addWidget(self._pages[key])
@@ -142,7 +146,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         for k, btn in self._nav_buttons.items():
             btn.setChecked(k == key)
-        if key in ("privacy", "context"):
+        if key in ("privacy", "context", "review"):
             page.refresh()
 
     def current_page_key(self) -> str:
@@ -168,10 +172,17 @@ class MainWindow(QMainWindow):
         dlg = PauseDialog(self, minutes=minutes)
         if dlg.exec():
             mins, reason = dlg.result_data()
+            passphrase = ""
+            if self.ctrl.lock_enabled():
+                typed = ask_passphrase(self, "Pause is locked")
+                if typed is None:
+                    self.refresh()
+                    return
+                passphrase = typed
             try:
-                self.ctrl.pause(mins, reason)
-            except ValueError:
-                pass
+                self.ctrl.pause(mins, reason, passphrase=passphrase)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Pause", str(exc))
         self.refresh()
 
     def pause_minutes(self, minutes: int) -> None:
@@ -211,6 +222,7 @@ class MainWindow(QMainWindow):
         self._pages["rules"].load_from_config()
         self._pages["context"].load_form()
         self._pages["context"].refresh()
+        self._pages["review"].refresh()
         self._pages["privacy"].refresh()
 
     # ------------------------------------------------------------------ close to tray

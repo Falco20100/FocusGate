@@ -75,6 +75,7 @@ class AIEngine:
         allowed: list[str],
         blocked: list[str],
         context: str = "",
+        site: str = "",
     ) -> Classification:
         ai = FocusAI(provider, api_key)
         starting_mode = self.effective_mode(provider)
@@ -91,18 +92,22 @@ class AIEngine:
                 if mode == "vision":
                     if not jpeg:
                         raise VisionUnsupported("No screenshot available.")
-                    return await ai.classify_vision(jpeg, exe, title, task, allowed, blocked, context=context)
+                    return await ai.classify_vision(
+                        jpeg, exe, title, task, allowed, blocked, context=context, site=site
+                    )
                 if mode == "ocr":
                     text = ocr_text()
                     if not text.strip():
                         last_error = AIError("OCR found no text on screen.")
                         continue
                     result = await ai.classify_text(
-                        exe, title, task, allowed, blocked, ocr_text=text, source="ocr", context=context
+                        exe, title, task, allowed, blocked, ocr_text=text, source="ocr",
+                        context=context, site=site,
                     )
                 else:
                     result = await ai.classify_text(
-                        exe, title, task, allowed, blocked, ocr_text="", source="title", context=context
+                        exe, title, task, allowed, blocked, ocr_text="", source="title",
+                        context=context, site=site,
                     )
                 if mode != starting_mode and provider.input_mode == "auto":
                     self._downgraded[self._key(provider)] = mode

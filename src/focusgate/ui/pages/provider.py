@@ -77,7 +77,8 @@ class ProviderPage(QWidget):
         self.model = QLineEdit()
         form.addWidget(form_row(
             "Model name", self.model,
-            "Examples: llama3.2, qwen2.5vl:7b (Ollama, vision), gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash.",
+            "Examples: llama3.2, qwen2.5vl:7b (Ollama, vision), qwen-plus or qwen3-235b-a22b (Qwen / DashScope), "
+            "gpt-4o-mini, claude-3-5-haiku-latest, gemini-2.0-flash. Type the exact model name your API uses.",
         ))
 
         row = QHBoxLayout()

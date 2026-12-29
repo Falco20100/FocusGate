@@ -4,6 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Browsers whose active tab address can come from the FocusGate browser extension.
+BROWSER_EXES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "waterfox.exe",
+}
+
 # Processes FocusGate must never close or minimize.
 NEVER_TOUCH = {
     "explorer.exe",
@@ -65,6 +77,7 @@ def classify_by_rules(
     use_fallback_keywords: bool = False,
     fallback_keywords: list[str] | None = None,
     learned: dict[str, str] | None = None,
+    site: str = "",
 ) -> dict | None:
     """Apply the fast rules.
 
@@ -108,17 +121,20 @@ def classify_by_rules(
             "on_task": False, "confidence": 0.95, "category": "distraction",
             "evidence": f"Your feedback says {exe} is a distraction", "source": "learned", "matched": exe,
         }
-    hit = match_keyword(blocked, title)
+    site_text = (site or "").strip()
+    title_text = f"{title or ''} {site_text}".strip()
+    where = "Window title or page address" if site_text else "Window title"
+    hit = match_keyword(blocked, title_text)
     if hit:
         return {
             "on_task": False, "confidence": 1.0, "category": "distraction",
-            "evidence": f"Window title contains '{hit}'", "source": "rules", "matched": hit,
+            "evidence": f"{where} contains '{hit}'", "source": "rules", "matched": hit,
         }
     if use_fallback_keywords:
-        hit = match_keyword(fallback_keywords or [], title)
+        hit = match_keyword(fallback_keywords or [], title_text)
         if hit:
             return {
                 "on_task": False, "confidence": 0.6, "category": "distraction",
-                "evidence": f"Window title contains '{hit}'", "source": "fallback", "matched": hit,
+                "evidence": f"{where} contains '{hit}'", "source": "fallback", "matched": hit,
             }
     return None

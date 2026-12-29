@@ -498,3 +498,45 @@ light theme only, English only.
   back; UI screenshot of the new page checked.
 - Version 1.1.0. Existing 1.0.0 users keep their config; the database is created on
   first start.
+
+---
+
+## 17. v1.2.0: follow-up features and browser extension
+
+All ten follow-up ideas from the review are built:
+
+1. Nudge feedback buttons: overlay banner and Windows toast (InteractableWindowsToaster
+   with ToastButton actions) offer 'That was on-task' / 'OK' / 'Close now'. Feedback is
+   saved through the existing corrections table and teaches a learned rule.
+2. Close warning: RulesConfig.close_warning_s (default 10, 0 = off). A distraction starts
+   a timer (threading.Timer) and an actionable banner with a countdown. Buttons: Close
+   now (confirm_close_now) or That was on-task (cancel_pending_on_task, adds feedback).
+3. Browser extension: browser-extension/ (MV3 Chrome/Edge) posts active tab url/title to
+   BrowserBridge (127.0.0.1:8765, GET /ping, POST /tab, CORS, memory only, newest report
+   only). MonitorEngine reads tab_report_fn for browser exes and passes site to rules and
+   the AI prompt; dashboard shows the current site.
+4. Review page: ContextDB.review(days) computes daily focus time (checks.secs, new column
+   with migration), on-task share, best hour, top distractions; ui/pages/review.py paints
+   bars in Qt.
+5. Budgets and study hours: RulesConfig.budgets ('app=minutes per day', parse_budgets)
+   and schedule_enabled/start/end with within_schedule(). Budget overrun flips an on-task
+   verdict to a distraction (source 'budget'); outside study hours no checks run.
+6. Quick task switch and presets: presets table in focusgate.db; dashboard 'Now studying'
+   field and preset combo; tray 'Study preset' submenu; save/use/delete on Context page.
+7. Commitment lock: core/lock.py PBKDF2 hash; Controller.pause/confirm_finished require
+   the passphrase when on; turning the lock off requires it; bypass log in history.jsonl
+   (passphrase use, lock_off, quit while locked, unclean exit via clean_shutdown marker).
+   UI on Privacy page; prompts in dashboard, sidebar pause and tray pause.
+8. Faster checks: per (exe, title) AI verdict cache with ai_cache_minutes (source
+   'cache'), plus timeout already configurable; provider page shows reply time.
+9. Provider setup: Qwen / Alibaba DashScope preset; first-run SetupWizard dialog with
+   preset, URL, key, model, Test Connection and input-mode hint.
+10. Full backup: export/import JSON now wraps app settings plus context (profile,
+    feedback, checks with secs, presets); old settings-only files still import.
+
+Screenshots stay in memory only; no temp files are written or deleted, which is safer
+than write-then-delete.
+
+Tests: tests/test_features.py covers lock, budgets, schedule, warning flow (close now,
+feedback cancel, timer), cache, site awareness, bridge HTTP, review, presets, backup
+round trip and old DB migration. Version 1.2.0.

@@ -37,13 +37,18 @@ class FakeAI:
 
 
 class Harness:
-    def __init__(self, tmp_path, rules: RulesConfig, ai: FakeAI, *, locked: bool = False, screenshot=None, knowledge=None):
+    def __init__(self, tmp_path, rules: RulesConfig, ai: FakeAI, *, locked: bool = False, screenshot=None,
+                 knowledge=None, prompt_fn=None, tab_report_fn=None):
+        # Tests written before the close warning existed expect an instant close.
+        if "close_warning_s" not in rules.model_fields_set:
+            rules.close_warning_s = 0
         self.cfg = AppConfig(rules=rules)
         self.cfg.task_description = "Calculus homework"
         self.now = [1000.0]
         self.win = ActiveWindow(hwnd=11, pid=22, exe="chrome.exe", title="Untitled")
         self.enforced: list = []
         self.notified: list = []
+        self.prompts: list = []
         self.captures = 0
         self.locked = locked
         self.screenshot = screenshot
@@ -63,6 +68,8 @@ class Harness:
             locked_fn=lambda: self.locked,
             ai=ai,
             knowledge=knowledge,
+            prompt_fn=prompt_fn or self.prompts.append,
+            tab_report_fn=tab_report_fn,
             clock=lambda: self.now[0],
         )
 

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -61,10 +64,10 @@ class PrivacyPage(QWidget):
         data_card.body.addLayout(path_row)
         stored = QLabel(
             "Stored files: config.json (settings), secrets.dat (API key, encrypted with Windows DPAPI), "
-            "state.json (progress, timers), history.jsonl (metadata only: nudges, pauses, proofs), "
-            "focusgate.db (your context form, per-app check counts, feedback rules), "
+            "state.json (progress, timers), history.jsonl (metadata only: nudges, pauses, proofs, bypasses), "
+            "focusgate.db (your context form, feedback rules, study presets, per-app check counts and focus time), "
             "proofs\\ (files you attached), logs\\ (diagnostics, no keys or screen content). "
-            "Screenshots are never stored. Titles and OCR text are not stored."
+            "Screenshots are never stored. Titles, tab addresses and OCR text are not stored."
         )
         stored.setObjectName("hint")
         stored.setWordWrap(True)
@@ -96,6 +99,57 @@ class PrivacyPage(QWidget):
         shot_card.body.addLayout(row)
         root.addWidget(shot_card)
 
+        # ---------------------------------------------------------- browser extension
+        browser_card = Card(
+            "Browser extension",
+            "The FocusGate browser extension tells FocusGate the address and title of the active tab on this PC. "
+            "Then blocked title words and the AI can judge the real site, not only the window title.",
+        )
+        b_row = QHBoxLayout()
+        b_lbl = QLabel("Local bridge on 127.0.0.1. It does not touch the internet, and it keeps only the newest report in memory.")
+        b_lbl.setWordWrap(True)
+        b_lbl.setObjectName("muted")
+        b_row.addWidget(b_lbl, 1)
+        self.bridge_toggle = Toggle(True)
+        self.bridge_toggle.toggled.connect(self._toggle_bridge)
+        b_row.addWidget(self.bridge_toggle)
+        browser_card.body.addLayout(b_row)
+        self.bridge_status = QLabel("")
+        self.bridge_status.setObjectName("hint")
+        self.bridge_status.setWordWrap(True)
+        browser_card.body.addWidget(self.bridge_status)
+        root.addWidget(browser_card)
+
+        # ---------------------------------------------------------- commitment lock
+        lock_card = Card(
+            "Commitment lock",
+            "When the lock is on, pause and break unlock ask for your passphrase, and each use goes into the bypass log below. "
+            "Keep the passphrase somewhere you cannot reach with one click.",
+        )
+        l_row = QHBoxLayout()
+        l_row.setSpacing(8)
+        self.lock_status = QLabel("")
+        self.lock_status.setStyleSheet("font-weight: 700;")
+        l_row.addWidget(self.lock_status, 1)
+        self.pass_edit = QLineEdit()
+        self.pass_edit.setEchoMode(QLineEdit.Password)
+        l_row.addWidget(self.pass_edit, 1)
+        self.lock_btn = QPushButton("Turn on lock")
+        self.lock_btn.setObjectName("primary")
+        self.lock_btn.clicked.connect(self._lock_action)
+        l_row.addWidget(self.lock_btn)
+        lock_card.body.addLayout(l_row)
+        self.lock_msg = QLabel("")
+        self.lock_msg.setWordWrap(True)
+        lock_card.body.addWidget(self.lock_msg)
+        bypass_cap = QLabel("Bypass log (newest first)")
+        bypass_cap.setObjectName("hint")
+        lock_card.body.addWidget(bypass_cap)
+        self.bypass_list = QListWidget()
+        self.bypass_list.setMaximumHeight(98)
+        lock_card.body.addWidget(self.bypass_list)
+        root.addWidget(lock_card)
+
         # ---------------------------------------------------------- system
         sys_card = Card("Windows")
         row2 = QHBoxLayout()
@@ -115,12 +169,15 @@ class PrivacyPage(QWidget):
         root.addWidget(sys_card)
 
         # ---------------------------------------------------------- backup
-        backup_card = Card("Backup", "Move your settings to another PC. API keys are never exported.")
+        backup_card = Card(
+            "Backup",
+            "Move everything to another PC: settings, context form, feedback, study presets and habits. API keys are never exported.",
+        )
         row3 = QHBoxLayout()
-        export_btn = QPushButton("Export settings...")
+        export_btn = QPushButton("Export all data...")
         export_btn.clicked.connect(self._export)
         row3.addWidget(export_btn)
-        import_btn = QPushButton("Import settings...")
+        import_btn = QPushButton("Import all data...")
         import_btn.clicked.connect(self._import)
         row3.addWidget(import_btn)
         row3.addStretch(1)
@@ -169,6 +226,41 @@ class PrivacyPage(QWidget):
     def _toggle_startup(self, checked: bool) -> None:
         self.ctrl.set_start_with_windows(bool(checked))
 
+    def _toggle_bridge(self, checked: bool) -> None:
+        self.ctrl.set_browser_bridge(bool(checked))
+        self._update_bridge_status()
+
+    def _update_bridge_status(self) -> None:
+        status = self.ctrl.bridge_status()
+        if not self.ctrl.config.system.browser_bridge_enabled:
+            self.bridge_status.setText("Bridge is off. The extension cannot send tab addresses while this is off.")
+            return
+        if not status["running"]:
+            self.bridge_status.setText(
+                f"Bridge could not start on port {status['port']}. Another app may use that port."
+            )
+            return
+        report = status.get("report")
+        if report:
+            age = max(0, int(time.time() - report["ts"]))
+            self.bridge_status.setText(f"Connected. Last tab report {age} s ago: {report['url'][:120]}")
+        else:
+            self.bridge_status.setText(
+                f"Listening on http://127.0.0.1:{status['port']}. Load the browser-extension folder as an "
+                "unpacked extension in Chrome or Edge (steps in README.md). No tab report yet."
+            )
+
+    def _lock_action(self) -> None:
+        passphrase = self.pass_edit.text()
+        if self.ctrl.lock_enabled():
+            ok, message = self.ctrl.disable_lock(passphrase)
+        else:
+            ok, message = self.ctrl.set_lock(passphrase)
+        self.pass_edit.clear()
+        self.lock_msg.setText(message)
+        self.lock_msg.setStyleSheet("color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;")
+        self.refresh()
+
     def _export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export settings", "focusgate-settings.json", "JSON files (*.json)")
         if not path:
@@ -197,3 +289,23 @@ class PrivacyPage(QWidget):
             self.startup_toggle.setChecked(value)
             self.startup_toggle._update_text(value)
             self.startup_toggle.blockSignals(False)
+        bridge_on = bool(self.ctrl.config.system.browser_bridge_enabled)
+        if self.bridge_toggle.isChecked() != bridge_on:
+            self.bridge_toggle.blockSignals(True)
+            self.bridge_toggle.setChecked(bridge_on)
+            self.bridge_toggle._update_text(bridge_on)
+            self.bridge_toggle.blockSignals(False)
+        self._update_bridge_status()
+        locked = self.ctrl.lock_enabled()
+        self.lock_status.setText("Lock is on." if locked else "Lock is off.")
+        self.lock_btn.setText("Turn off lock" if locked else "Turn on lock")
+        self.pass_edit.setPlaceholderText(
+            "current passphrase to turn off" if locked else "new passphrase (at least 4 characters)"
+        )
+        entries = self.ctrl.history.recent(20, kind="bypass")
+        self.bypass_list.clear()
+        for entry in entries:
+            when = time.strftime("%d %b %H:%M", time.localtime(entry.get("ts", 0)))
+            self.bypass_list.addItem(f"{when}  {entry.get('action', '')}: {entry.get('reason', '')}")
+        if not entries:
+            self.bypass_list.addItem("No bypasses recorded.")

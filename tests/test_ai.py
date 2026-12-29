@@ -66,14 +66,18 @@ class _FakeAI:
         self.provider = provider
         self.api_key = api_key
 
-    async def classify_vision(self, jpeg, exe, title, task, allowed, blocked, context=""):
+    sites: list = []
+
+    async def classify_vision(self, jpeg, exe, title, task, allowed, blocked, context="", site=""):
         type(self).vision_calls.append(exe)
         type(self).contexts.append(context)
+        type(self).sites.append(site)
         raise VisionUnsupported("model does not support image input")
 
-    async def classify_text(self, exe, title, task, allowed, blocked, *, ocr_text="", source="title", context=""):
+    async def classify_text(self, exe, title, task, allowed, blocked, *, ocr_text="", source="title", context="", site=""):
         type(self).text_calls.append((exe, ocr_text, source))
         type(self).contexts.append(context)
+        type(self).sites.append(site)
         return Classification(
             on_task=True, confidence=0.8, category="study",
             evidence=f"seen via {source}", source=source,
@@ -144,16 +148,18 @@ def test_engine_propagates_provider_errors(monkeypatch):
 
 
 def test_engine_nudge_and_test_connection(monkeypatch):
-    _FakeAI.nudge_calls, _FakeAI.text_calls, _FakeAI.contexts = [], [], []
+    _FakeAI.nudge_calls, _FakeAI.text_calls, _FakeAI.contexts, _FakeAI.sites = [], [], [], []
     monkeypatch.setattr(adapter_mod, "FocusAI", _FakeAI)
     engine = adapter_mod.AIEngine(ocr_fn=lambda jpeg: "")
     provider = ProviderConfig(preset="ollama", model="llama3.2:1b")
     assert asyncio.run(engine.nudge(provider, "", app="steam.exe", task="Calculus", tone="Short and direct", context="ctx")) == "Back to chapter 3."
     assert _FakeAI.nudge_kwargs == {"tone": "Short and direct", "context": "ctx"}
     asyncio.run(engine.classify(
-        provider, "", jpeg=None, exe="chrome.exe", title="x", task="Calculus", allowed=[], blocked=[], context="My context",
+        provider, "", jpeg=None, exe="chrome.exe", title="x", task="Calculus", allowed=[], blocked=[],
+        context="My context", site="https://example.com/page",
     ))
     assert _FakeAI.contexts[-1] == "My context"
+    assert _FakeAI.sites[-1] == "https://example.com/page"
     result = asyncio.run(engine.test_connection(provider, ""))
     assert result["ok"] is True
     assert result["model"] == "ollama_chat/llama3.2:1b"

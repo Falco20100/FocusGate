@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..core.models import PRESETS, ProviderConfig
 from ..core.state import MIN_NOTE_CHARS, MIN_PAUSE_REASON_CHARS, PAUSE_CHOICES_MIN
 
 
@@ -224,3 +226,210 @@ class WelcomeDialog(QDialog):
     def _go(self) -> None:
         self.goto_provider = True
         self.accept()
+
+
+class SetupWizard(QDialog):
+    """First-run setup: choose a provider, test it, and see the input mode."""
+
+    def __init__(self, ctrl, parent=None) -> None:
+        super().__init__(parent)
+        self.ctrl = ctrl
+        self.saved = False
+        self._testing = False
+        self.setWindowTitle("FocusGate setup")
+        self.setMinimumWidth(520)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(8)
+
+        title = QLabel("Welcome to FocusGate")
+        title.setStyleSheet("font-size: 20px; font-weight: 800;")
+        layout.addWidget(title)
+        intro = QLabel(
+            "Two steps: connect an AI provider, then study. FocusGate checks your screen at "
+            "random times, closes distractions and keeps your study time honest."
+        )
+        intro.setWordWrap(True)
+        intro.setObjectName("muted")
+        layout.addWidget(intro)
+
+        layout.addWidget(QLabel("Provider"))
+        self.preset = QComboBox()
+        for key, preset in PRESETS.items():
+            self.preset.addItem(preset.label, key)
+        self.preset.currentIndexChanged.connect(self._preset_changed)
+        layout.addWidget(self.preset)
+
+        layout.addWidget(QLabel("Base URL (leave empty for the official cloud API)"))
+        self.base_url = QLineEdit()
+        layout.addWidget(self.base_url)
+
+        layout.addWidget(QLabel("API key (not needed for local providers)"))
+        self.api_key = QLineEdit()
+        self.api_key.setEchoMode(QLineEdit.Password)
+        layout.addWidget(self.api_key)
+
+        layout.addWidget(QLabel("Model name"))
+        self.model = QLineEdit()
+        layout.addWidget(self.model)
+
+        self.mode_hint = QLabel("")
+        self.mode_hint.setObjectName("hint")
+        self.mode_hint.setWordWrap(True)
+        layout.addWidget(self.mode_hint)
+        self.model.textChanged.connect(self._update_hint)
+
+        self.result = QLabel("")
+        self.result.setWordWrap(True)
+        self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.result.hide()
+        layout.addWidget(self.result)
+
+        hint = QLabel(
+            "Screenshots stay in memory only. With a local provider, nothing leaves this PC."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self.test_btn = QPushButton("Test Connection")
+        self.test_btn.clicked.connect(self._test)
+        buttons.addWidget(self.test_btn)
+        buttons.addStretch(1)
+        self.skip_btn = QPushButton("Skip for now")
+        self.skip_btn.clicked.connect(self.reject)
+        buttons.addWidget(self.skip_btn)
+        self.save_btn = QPushButton("Save and finish")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.clicked.connect(self._save)
+        buttons.addWidget(self.save_btn)
+        layout.addLayout(buttons)
+
+        self.ctrl.test_finished.connect(self._on_test_ok)
+        self.ctrl.test_failed.connect(self._on_test_fail)
+
+        current = self.ctrl.config.provider
+        idx = self.preset.findData(current.preset)
+        if idx >= 0:
+            self.preset.setCurrentIndex(idx)
+        self._preset_changed()
+        if current.preset != "ollama" or current.model != "llama3.2":
+            self.base_url.setText(current.base_url)
+            self.model.setText(current.model)
+            self._update_hint()
+
+    def _preset_changed(self, _index: int = 0) -> None:
+        key = self.preset.currentData()
+        preset = PRESETS[key]
+        self.base_url.setText(preset.base_url)
+        self.base_url.setPlaceholderText(preset.base_url or "Provider default endpoint")
+        self.model.setText(preset.model_placeholder)
+        if preset.needs_key:
+            self.api_key.setPlaceholderText("Paste your API key here")
+        elif preset.is_local:
+            self.api_key.setPlaceholderText("Not needed for local providers")
+        else:
+            self.api_key.setPlaceholderText("API key if your server needs one")
+        self._update_hint()
+
+    def _update_hint(self) -> None:
+        from ..ai.runtime import looks_multimodal
+
+        model = self.model.text().strip()
+        if not model:
+            self.mode_hint.setText("")
+            return
+        if looks_multimodal(model):
+            self.mode_hint.setText("Input mode: Auto will use Vision (the screenshot is sent to the model).")
+        else:
+            self.mode_hint.setText(
+                "Input mode: Auto will read the screen text with Windows OCR, or use the window title. "
+                "This model name looks text-only; pick Vision on the AI Provider page if your model takes images."
+            )
+
+    def _provider(self) -> ProviderConfig | None:
+        try:
+            return ProviderConfig(
+                preset=self.preset.currentData(),
+                base_url=self.base_url.text().strip(),
+                model=self.model.text().strip(),
+                input_mode="auto",
+            )
+        except Exception as exc:
+            self._show(str(exc), ok=False)
+            return None
+
+    def _key(self) -> str:
+        typed = self.api_key.text().strip()
+        return typed or self.ctrl.secrets.get_api_key()
+
+    def _test(self) -> None:
+        if self._testing:
+            return
+        provider = self._provider()
+        if provider is None:
+            return
+        if not provider.model:
+            self._show("Enter a model name first.", ok=False)
+            return
+        self._testing = True
+        self.test_btn.setEnabled(False)
+        self.test_btn.setText("Testing...")
+        self._show("Sending a test request. Local models can take 10-30 seconds.", ok=None)
+        self.ctrl.test_connection_async(provider, self._key())
+
+    def _on_test_ok(self, result: dict) -> None:
+        if not self.isVisible():
+            return
+        self._testing = False
+        self.test_btn.setEnabled(True)
+        self.test_btn.setText("Test Connection")
+        self._show(
+            f"Connection OK in {result.get('latency_ms', 0) / 1000:.1f} s. "
+            f"Model: {result.get('model')}, input mode: {result.get('mode')}.",
+            ok=True,
+        )
+
+    def _on_test_fail(self, error: str) -> None:
+        if not self.isVisible():
+            return
+        self._testing = False
+        self.test_btn.setEnabled(True)
+        self.test_btn.setText("Test Connection")
+        self._show(f"Connection failed. {error}", ok=False)
+
+    def _show(self, text: str, ok: bool | None) -> None:
+        self.result.setText(text)
+        if ok is True:
+            style = "background: #DCFCE7; color: #166534; border-radius: 8px; padding: 8px 10px;"
+        elif ok is False:
+            style = "background: #FEE2E2; color: #991B1B; border-radius: 8px; padding: 8px 10px;"
+        else:
+            style = "background: #E0F2FE; color: #075985; border-radius: 8px; padding: 8px 10px;"
+        self.result.setStyleSheet(style)
+        self.result.show()
+
+    def _save(self) -> None:
+        provider = self._provider()
+        if provider is None:
+            return
+        if not provider.model:
+            self._show("Enter a model name first.", ok=False)
+            return
+        ok, message = self.ctrl.save_provider(provider, self.api_key.text())
+        if not ok:
+            self._show(message, ok=False)
+            return
+        self.saved = True
+        self.accept()
+
+
+def ask_passphrase(parent, title: str = "Passphrase") -> str | None:
+    """Ask for the commitment passphrase. Returns None when the user cancels."""
+    text, ok = QInputDialog.getText(
+        parent, title, "Type your passphrase:", QLineEdit.Password,
+    )
+    return text if ok else None

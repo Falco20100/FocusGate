@@ -35,7 +35,9 @@ def _tinyllm():
 
 
 # --------------------------------------------------------------------- prompts
-def classify_system_prompt(task: str, allowed: list[str], blocked: list[str], context: str = "") -> str:
+def classify_system_prompt(
+    task: str, allowed: list[str], blocked: list[str], context: str = "", site: str = ""
+) -> str:
     allowed_txt = ", ".join(allowed) if allowed else "none listed"
     blocked_txt = ", ".join(blocked) if blocked else "none listed"
     prompt = (
@@ -43,6 +45,8 @@ def classify_system_prompt(task: str, allowed: list[str], blocked: list[str], co
         f"The user's declared task is: \"{task}\".\n"
         f"Apps/titles the user marked as allowed: {allowed_txt}.\n"
         f"Apps/titles the user marked as blocked: {blocked_txt}.\n"
+        + (f"Active browser page (from the FocusGate extension): {site[:300]}\n" if (site or "").strip() else "")
+        +
         "Decide if the current screen activity is ON-TASK (study, homework, research, "
         "writing, coding, class video calls, educational videos that match the task) or "
         "DISTRACTED (entertainment, short videos, social media, games, shopping, gossip, "
@@ -193,18 +197,19 @@ class FocusAI:
     # -- function 1: classify_state
     async def classify_vision(
         self, jpeg: bytes, exe: str, title: str, task: str, allowed: list[str], blocked: list[str],
-        context: str = "",
+        context: str = "", site: str = "",
     ) -> Classification:
         _, Message, Text, TImage = _tinyllm()
         data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-        context = (
+        user_text = (
             f"Active window app: {exe or 'unknown'}\n"
             f"Active window title: {title or '(no title)'}\n"
-            "A screenshot of the active screen is attached. Classify the activity."
+            + (f"Active browser page: {site}\n" if (site or "").strip() else "")
+            + "A screenshot of the active screen is attached. Classify the activity."
         )
         messages = [
-            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context)),
-            Message(role="user", content=[Text(context), TImage(data_url)]),
+            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context, site)),
+            Message(role="user", content=[Text(user_text), TImage(data_url)]),
         ]
         try:
             reply = await self._call(messages)
@@ -225,19 +230,22 @@ class FocusAI:
         ocr_text: str = "",
         source: str = "title",
         context: str = "",
+        site: str = "",
     ) -> Classification:
         _, Message, _, _ = _tinyllm()
         lines = [
             f"Active window app: {exe or 'unknown'}",
             f"Active window title: {title or '(no title)'}",
         ]
+        if (site or "").strip():
+            lines.append(f"Active browser page: {site}")
         if ocr_text:
             lines.append(f"Text recognised on screen (OCR, may be noisy):\n{ocr_text[:1200]}")
             lines.append("Classify the activity from the window and the screen text.")
         else:
             lines.append("No screenshot is available. Classify the activity from the window app and title only.")
         messages = [
-            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context)),
+            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context, site)),
             Message(role="user", content="\n".join(lines)),
         ]
         reply = await self._call(messages)

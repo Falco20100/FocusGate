@@ -61,7 +61,8 @@ class ContextDB:
                 category TEXT,
                 on_task INTEGER NOT NULL,
                 confidence REAL,
-                source TEXT
+                source TEXT,
+                secs REAL NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS corrections (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,10 +71,22 @@ class ContextDB:
                 verdict TEXT NOT NULL CHECK (verdict IN ('on_task', 'distraction')),
                 note TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                task TEXT NOT NULL DEFAULT '',
+                allowed_apps TEXT NOT NULL DEFAULT '',
+                goal_minutes INTEGER NOT NULL DEFAULT 45,
+                created_ts REAL NOT NULL DEFAULT 0
+            );
             CREATE INDEX IF NOT EXISTS idx_checks_app ON checks(app);
             CREATE INDEX IF NOT EXISTS idx_corrections_app ON corrections(app);
             """
         )
+        # v1.1 databases have no secs column yet (on-task time per check).
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(checks)")}
+        if "secs" not in columns:
+            self._conn.execute("ALTER TABLE checks ADD COLUMN secs REAL NOT NULL DEFAULT 0")
         self._conn.commit()
 
     # ------------------------------------------------------------------ profile
@@ -105,12 +118,13 @@ class ContextDB:
         on_task: bool,
         confidence: float,
         source: str,
+        secs: float = 0.0,
     ) -> None:
         app = (app or "unknown").strip().lower()[:80] or "unknown"
         with self._lock:
             self._conn.execute(
-                "INSERT INTO checks(ts, app, category, on_task, confidence, source) VALUES(?, ?, ?, ?, ?, ?)",
-                (float(ts), app, str(category)[:30], 1 if on_task else 0, float(confidence), str(source)[:20]),
+                "INSERT INTO checks(ts, app, category, on_task, confidence, source, secs) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (float(ts), app, str(category)[:30], 1 if on_task else 0, float(confidence), str(source)[:20], max(0.0, float(secs or 0.0))),
             )
             self._conn.execute(
                 "DELETE FROM checks WHERE id NOT IN (SELECT id FROM checks ORDER BY id DESC LIMIT ?)",
@@ -250,6 +264,203 @@ class ContextDB:
 
     def tone(self) -> str:
         return self.get_profile().get("nudge_tone") or DEFAULT_PROFILE["nudge_tone"]
+
+    # ------------------------------------------------------------------ budgets
+    def app_seconds_since(self, app: str, since_ts: float) -> float:
+        """On-task seconds recorded for an app since a timestamp (e.g. local midnight)."""
+        name = (app or "").strip().lower()[:80]
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(secs), 0) AS total FROM checks WHERE app = ? AND ts >= ?",
+                (name, float(since_ts)),
+            ).fetchone()
+        return float(row["total"] or 0.0)
+
+    # ------------------------------------------------------------------ review
+    def review(self, days: int = 7, now: float | None = None) -> dict:
+        """Daily focus time, on-task share, best hours and top distractions."""
+        from datetime import date, datetime, timedelta
+
+        days = max(1, min(31, int(days)))
+        now = float(time.time() if now is None else now)
+        today = date.fromtimestamp(now)
+        first = today - timedelta(days=days - 1)
+        start_ts = datetime(first.year, first.month, first.day).timestamp()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ts, app, on_task, secs FROM checks WHERE ts >= ? ORDER BY ts ASC",
+                (start_ts,),
+            ).fetchall()
+        buckets = {
+            (first + timedelta(days=i)).isoformat(): {
+                "date": (first + timedelta(days=i)).isoformat(),
+                "weekday": (first + timedelta(days=i)).strftime("%a"),
+                "checks": 0, "on_task": 0, "distracted": 0, "focus_seconds": 0.0,
+            }
+            for i in range(days)
+        }
+        hours = [{"hour": h, "on_task": 0, "distracted": 0} for h in range(24)]
+        distract_apps: dict[str, int] = {}
+        total_on_task = 0
+        total_distracted = 0
+        for row in rows:
+            when = datetime.fromtimestamp(float(row["ts"]))
+            bucket = buckets.get(when.date().isoformat())
+            on_task = bool(row["on_task"])
+            if bucket is not None:
+                bucket["checks"] += 1
+                if on_task:
+                    bucket["on_task"] += 1
+                    bucket["focus_seconds"] += float(row["secs"] or 0.0)
+                else:
+                    bucket["distracted"] += 1
+            slot = hours[when.hour]
+            if on_task:
+                slot["on_task"] += 1
+                total_on_task += 1
+            else:
+                slot["distracted"] += 1
+                total_distracted += 1
+                app = row["app"]
+                distract_apps[app] = distract_apps.get(app, 0) + 1
+
+        day_list = list(buckets.values())
+        for bucket in day_list:
+            decided = bucket["on_task"] + bucket["distracted"]
+            bucket["score"] = round(100.0 * bucket["on_task"] / decided) if decided else None
+        decided_total = total_on_task + total_distracted
+        best_hour = None
+        candidates = [h for h in hours if h["on_task"] > 0]
+        if candidates:
+            best_hour = max(candidates, key=lambda h: (h["on_task"], -h["distracted"]))["hour"]
+        return {
+            "days": day_list,
+            "hours": hours,
+            "top_distractions": [
+                {"app": app, "count": count}
+                for app, count in sorted(distract_apps.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+            ],
+            "today_focus_seconds": day_list[-1]["focus_seconds"],
+            "week_focus_seconds": sum(d["focus_seconds"] for d in day_list),
+            "week_checks": sum(d["checks"] for d in day_list),
+            "on_task_share": round(100.0 * total_on_task / decided_total) if decided_total else None,
+            "best_hour": best_hour,
+        }
+
+    # ------------------------------------------------------------------ study presets
+    def list_presets(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, name, task, allowed_apps, goal_minutes, created_ts FROM presets ORDER BY name COLLATE NOCASE"
+            ).fetchall()
+        return [
+            {
+                "id": int(r["id"]), "name": r["name"], "task": r["task"],
+                "allowed_apps": [a for a in (r["allowed_apps"] or "").split("\n") if a],
+                "goal_minutes": int(r["goal_minutes"] or 45), "created_ts": float(r["created_ts"] or 0),
+            }
+            for r in rows
+        ]
+
+    def save_preset(self, name: str, task: str, allowed_apps: list[str], goal_minutes: int) -> None:
+        clean = " ".join((name or "").split()).strip()[:60]
+        if not clean:
+            raise ValueError("Give the preset a name.")
+        apps = [a.strip() for a in allowed_apps if a and a.strip()]
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO presets(name, task, allowed_apps, goal_minutes, created_ts) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET task = excluded.task, allowed_apps = excluded.allowed_apps, "
+                "goal_minutes = excluded.goal_minutes, created_ts = excluded.created_ts",
+                (clean, (task or "").strip()[:300], "\n".join(apps), int(goal_minutes), time.time()),
+            )
+            self._conn.commit()
+
+    def delete_preset(self, preset_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM presets WHERE id = ?", (int(preset_id),))
+            self._conn.commit()
+
+    # ------------------------------------------------------------------ backup
+    def export_context(self) -> dict:
+        """Everything learned and written locally: profile, feedback, presets, habits."""
+        with self._lock:
+            corrections = [
+                {"ts": float(r["ts"]), "app": r["app"], "verdict": r["verdict"], "note": r["note"]}
+                for r in self._conn.execute("SELECT ts, app, verdict, note FROM corrections ORDER BY id")
+            ]
+            checks = [
+                {
+                    "ts": float(r["ts"]), "app": r["app"], "category": r["category"],
+                    "on_task": bool(r["on_task"]), "confidence": float(r["confidence"] or 0.0),
+                    "source": r["source"] or "", "secs": float(r["secs"] or 0.0),
+                }
+                for r in self._conn.execute("SELECT ts, app, category, on_task, confidence, source, secs FROM checks ORDER BY id")
+            ]
+        return {
+            "profile": self.get_profile(),
+            "corrections": corrections,
+            "checks": checks,
+            "presets": [
+                {"name": p["name"], "task": p["task"], "allowed_apps": p["allowed_apps"], "goal_minutes": p["goal_minutes"]}
+                for p in self.list_presets()
+            ],
+        }
+
+    def import_context(self, data: dict) -> None:
+        """Replace profile, feedback, habits and presets with an exported backup."""
+        if not isinstance(data, dict):
+            raise ValueError("Backup context is not a valid object.")
+        profile = data.get("profile") or {}
+        corrections = data.get("corrections") or []
+        checks = data.get("checks") or []
+        presets = data.get("presets") or []
+        if not all(isinstance(x, dict) for x in list(corrections) + list(checks) + list(presets)):
+            raise ValueError("Backup context has a bad entry.")
+        clean_profile = {
+            k: str(profile.get(k, DEFAULT_PROFILE[k])).strip()[:2000] if k in profile else DEFAULT_PROFILE[k]
+            for k in PROFILE_KEYS
+        }
+        with self._lock:
+            try:
+                self._conn.execute("DELETE FROM profile")
+                for key, value in clean_profile.items():
+                    self._conn.execute("INSERT INTO profile(key, value) VALUES(?, ?)", (key, value))
+                self._conn.execute("DELETE FROM corrections")
+                for item in corrections:
+                    app = str(item.get("app", "")).strip().lower()[:80]
+                    verdict = item.get("verdict")
+                    if not app or verdict not in ("on_task", "distraction"):
+                        raise ValueError("Backup has a feedback line with a bad app or verdict.")
+                    self._conn.execute(
+                        "INSERT INTO corrections(ts, app, verdict, note) VALUES(?, ?, ?, ?)",
+                        (float(item.get("ts", 0.0)), app, verdict, str(item.get("note", ""))[:200]),
+                    )
+                self._conn.execute("DELETE FROM checks")
+                for item in checks[-MAX_CHECKS:]:
+                    self._conn.execute(
+                        "INSERT INTO checks(ts, app, category, on_task, confidence, source, secs) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            float(item.get("ts", 0.0)), str(item.get("app", "unknown")).strip().lower()[:80] or "unknown",
+                            str(item.get("category", "unknown"))[:30], 1 if item.get("on_task") else 0,
+                            float(item.get("confidence", 0.0) or 0.0), str(item.get("source", ""))[:20],
+                            max(0.0, float(item.get("secs", 0.0) or 0.0)),
+                        ),
+                    )
+                self._conn.execute("DELETE FROM presets")
+                for item in presets:
+                    name = " ".join(str(item.get("name", "")).split())[:60]
+                    if not name:
+                        continue
+                    apps = "\n".join(str(a).strip() for a in (item.get("allowed_apps") or []) if str(a).strip())
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO presets(name, task, allowed_apps, goal_minutes, created_ts) VALUES(?, ?, ?, ?, ?)",
+                        (name, str(item.get("task", ""))[:300], apps, int(item.get("goal_minutes", 45) or 45), time.time()),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
 
 if __name__ == "__main__":  # tiny manual check: python -m focusgate.core.db

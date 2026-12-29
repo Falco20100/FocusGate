@@ -8,9 +8,11 @@ import time
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -19,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..dialogs import PauseDialog, ProofDialog
+from ..dialogs import PauseDialog, ProofDialog, ask_passphrase
 from ..theme import fmt_duration, fmt_mmss
 from ..widgets import Card, PageHeader
 
@@ -47,6 +49,7 @@ class DashboardPage(QWidget):
         self.ctrl = ctrl
         self.setObjectName("page")
         self._last_history_refresh = 0.0
+        self._preset_sig: tuple | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 22, 28, 22)
@@ -101,6 +104,37 @@ class DashboardPage(QWidget):
         buttons.addWidget(self.pause_btn)
         buttons.addStretch(1)
         st_layout.addLayout(buttons)
+
+        # ------------------------------------------------ quick task switch
+        quick = QHBoxLayout()
+        quick.setSpacing(8)
+        quick_lbl = QLabel("Now studying:")
+        quick_lbl.setStyleSheet("font-weight: 600; color: #374151;")
+        quick.addWidget(quick_lbl)
+        self.task_edit = QLineEdit()
+        self.task_edit.setPlaceholderText("e.g. Calculus chapter 3 homework")
+        quick.addWidget(self.task_edit, 1)
+        self.task_btn = QPushButton("Set")
+        self.task_btn.clicked.connect(self._set_task)
+        quick.addWidget(self.task_btn)
+        st_layout.addLayout(quick)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(8)
+        preset_lbl = QLabel("Study preset:")
+        preset_lbl.setStyleSheet("font-weight: 600; color: #374151;")
+        preset_row.addWidget(preset_lbl)
+        self.preset_combo = QComboBox()
+        preset_row.addWidget(self.preset_combo, 1)
+        self.preset_btn = QPushButton("Use preset")
+        self.preset_btn.clicked.connect(self._use_preset)
+        preset_row.addWidget(self.preset_btn)
+        st_layout.addLayout(preset_row)
+
+        self.quick_msg = QLabel("")
+        self.quick_msg.setObjectName("hint")
+        self.quick_msg.setWordWrap(True)
+        st_layout.addWidget(self.quick_msg)
         top.addWidget(self.status_card, 3)
 
         # ------------------------------------------------ progress card
@@ -160,7 +194,7 @@ class DashboardPage(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.Stretch)
-        self.table.setMinimumHeight(210)
+        self.table.setMinimumHeight(150)
         log_card.body.addWidget(self.table)
         self.empty_label = QLabel("No nudges yet. Stay on task.")
         self.empty_label.setObjectName("hint")
@@ -170,13 +204,26 @@ class DashboardPage(QWidget):
         self.refresh(force_history=True)
 
     # ------------------------------------------------------------------ actions
+    def _ask_passphrase(self, title: str) -> tuple[bool, str]:
+        """Return (allowed_to_continue, passphrase)."""
+        if not self.ctrl.lock_enabled():
+            return True, ""
+        typed = ask_passphrase(self, title)
+        if typed is None:
+            return False, ""
+        return True, typed
+
     def _finish(self) -> None:
         snap = self.ctrl.snapshot()
         dlg = ProofDialog(self, goal_reached=bool(snap.get("goal_met_pending_confirm")))
         if dlg.exec():
             note, proof = dlg.result_data()
+            proceed, passphrase = self._ask_passphrase("Break unlock is locked")
+            if not proceed:
+                self.refresh()
+                return
             try:
-                self.ctrl.confirm_finished(note, proof)
+                self.ctrl.confirm_finished(note, proof, passphrase=passphrase)
             except ValueError as exc:
                 self.error_label.setText(str(exc))
                 self.error_label.show()
@@ -189,16 +236,37 @@ class DashboardPage(QWidget):
             dlg = PauseDialog(self)
             if dlg.exec():
                 minutes, reason = dlg.result_data()
-                try:
-                    self.ctrl.pause(minutes, reason)
-                except ValueError as exc:
-                    self.error_label.setText(str(exc))
-                    self.error_label.show()
+                proceed, passphrase = self._ask_passphrase("Pause is locked")
+                if proceed:
+                    try:
+                        self.ctrl.pause(minutes, reason, passphrase=passphrase)
+                    except ValueError as exc:
+                        self.error_label.setText(str(exc))
+                        self.error_label.show()
         self.refresh()
 
     def _lock_now(self) -> None:
         self.ctrl.lock_now()
         self.refresh()
+
+    def _set_task(self) -> None:
+        ok, message = self.ctrl.set_task(self.task_edit.text())
+        self._show_quick(message, ok)
+        self.task_edit.clearFocus()
+        self.refresh()
+
+    def _use_preset(self) -> None:
+        preset_id = self.preset_combo.currentData()
+        if preset_id is None:
+            self._show_quick("No presets yet. Save one on the Context & Habits page.", False)
+            return
+        ok, message = self.ctrl.apply_preset(int(preset_id))
+        self._show_quick(message, ok)
+        self.refresh()
+
+    def _show_quick(self, text: str, ok: bool) -> None:
+        self.quick_msg.setText(text)
+        self.quick_msg.setStyleSheet("color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;")
 
     # ------------------------------------------------------------------ view
     def _set_banner(self, text: str, fg: str, bg: str) -> None:
@@ -230,7 +298,9 @@ class DashboardPage(QWidget):
             self.status_desc.setText(STATE_DESCRIPTIONS.get(state, ""))
 
         nxt = snap.get("next_check_in_s")
-        if pending:
+        if not snap.get("within_schedule", True):
+            self.next_check_label.setText(f"Outside study hours: checks resume at {self.ctrl.config.rules.schedule_start}.")
+        elif pending:
             self.next_check_label.setText("Checks are paused until you confirm your work.")
         elif active and nxt is not None:
             self.next_check_label.setText(f"Next check in about {max(1, math.ceil(nxt))} s")
@@ -241,7 +311,15 @@ class DashboardPage(QWidget):
 
         app = snap.get("current_app") or ""
         title = snap.get("current_title") or ""
-        self.window_label.setText(f"Last active window: {app or '-'}" + (f" - {title}" if title else ""))
+        site = snap.get("current_site") or ""
+        site_txt = f"  [{site[:90]}]" if site else ""
+        self.window_label.setText(f"Last active window: {app or '-'}" + (f" - {title}" if title else "") + site_txt)
+
+        if not self.task_edit.hasFocus():
+            task = self.ctrl.config.task_description or ""
+            if self.task_edit.text() != task:
+                self.task_edit.setText(task)
+        self._refresh_presets()
 
         err = snap.get("last_error")
         if err:
@@ -293,6 +371,25 @@ class DashboardPage(QWidget):
         if force_history or time.time() - self._last_history_refresh > 2.0:
             self._refresh_history()
             self._last_history_refresh = time.time()
+
+    def _refresh_presets(self) -> None:
+        presets = self.ctrl.list_presets()
+        sig = tuple((p["id"], p["name"]) for p in presets)
+        if sig == self._preset_sig:
+            return
+        self._preset_sig = sig
+        current = self.preset_combo.currentData()
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        for preset in presets:
+            self.preset_combo.addItem(preset["name"], preset["id"])
+        if current is not None:
+            idx = self.preset_combo.findData(current)
+            if idx >= 0:
+                self.preset_combo.setCurrentIndex(idx)
+        self.preset_combo.blockSignals(False)
+        self.preset_combo.setEnabled(bool(presets))
+        self.preset_btn.setEnabled(bool(presets))
 
     def _refresh_history(self) -> None:
         entries = self.ctrl.history.recent(50, kind="nudge")
