@@ -86,6 +86,11 @@ class StudyState:
         if self._save_hook is not None:
             self._save_hook(self.data)
 
+    def reset(self) -> None:
+        """Forget progress, timers, pause and unlock state (reset to defaults)."""
+        self.data = PersistedState(day=date.today().isoformat())
+        self._save()
+
     # ------------------------------------------------------------------ helpers
     def _roll_day(self, now: float) -> bool:
         today = date.fromtimestamp(now).isoformat()

@@ -33,6 +33,7 @@ from .ui.icons import app_icon
 from .ui.main_window import MainWindow
 from .ui.overlay import NudgeOverlay
 from .ui.theme import STATE_COLORS
+from .ui.widgets import WheelGuard
 from .win.capture import capture_screen
 from .win.enforcer import enforce
 from .win.startup import set_app_user_model_id, set_start_with_windows
@@ -433,6 +434,42 @@ class Controller(QObject):
         self.settings_imported.emit()
         self._engine.request_check_soon()
 
+    def reset_to_defaults(self, passphrase: str = "") -> tuple[bool, str]:
+        """Reset the whole app: settings, API keys, context, presets, learning, progress and history.
+
+        If the commitment lock is on, the passphrase is needed, so the reset button
+        cannot be used as a quick way around a locked session.
+        """
+        if self.lock_enabled():
+            if not self.verify_lock(passphrase):
+                self.history.add("bypass", action="reset_attempt", reason="Wrong or empty passphrase")
+                return False, "The passphrase is wrong. Nothing was reset."
+        was_startup = bool(self.config.system.start_with_windows)
+        try:
+            if was_startup:
+                set_start_with_windows(False)
+            self.secrets.clear()
+            self.secrets.set_fallback_key("")
+            self.db.reset_all()
+            self.history.clear()
+            self.state.reset()
+            self.config = AppConfig(onboarding_done=True)
+            save_config(self.config)
+            self._engine.reset_runtime()
+        except Exception as exc:
+            log.exception("Reset to defaults failed")
+            return False, f"Could not reset FocusGate: {exc}"
+        if self.config.system.browser_bridge_enabled:
+            self.bridge.start()
+        else:
+            self.bridge.stop()
+        self.presets_changed.emit()
+        self.settings_imported.emit()
+        return True, (
+            "FocusGate was reset to defaults. Settings, API keys, context, feedback, "
+            "study presets, learning data, progress and history were deleted."
+        )
+
     # ------------------------------------------------------------------ task and presets
     def set_task(self, text: str) -> tuple[bool, str]:
         cleaned = " ".join((text or "").split())[:300]
@@ -597,6 +634,8 @@ class FocusGateApplication:
         self.qapp.setApplicationVersion(__version__)
         self.qapp.setWindowIcon(app_icon())
         self.qapp.setQuitOnLastWindowClosed(False)
+        self._wheel_guard = WheelGuard(self.qapp)
+        self.qapp.installEventFilter(self._wheel_guard)
 
         self.ctrl = Controller()
         self.window = MainWindow(self.ctrl)

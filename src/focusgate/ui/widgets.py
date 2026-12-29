@@ -2,20 +2,76 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QComboBox,
+    QDial,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from .theme import STATE_COLORS, repolish
+
+
+VALUE_WIDGETS = (QAbstractSpinBox, QComboBox, QSlider, QDial)
+
+
+class WheelGuard(QObject):
+    """Mouse wheel over a value field scrolls the page; it never changes the value.
+
+    Spin boxes, drop-downs and sliders change their value on a wheel event, so a
+    normal page scroll could silently change settings. This filter turns such a
+    wheel event into a scroll of the nearest scroll area instead.
+    """
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.Wheel or not isinstance(obj, QWidget):
+            return False
+        owner = self._value_owner(obj)
+        if owner is None:
+            return False
+        scroll = self._scroll_parent(owner)
+        if scroll is not None:
+            bar = scroll.verticalScrollBar()
+            delta = event.pixelDelta().y()
+            if not delta:
+                steps = event.angleDelta().y() / 120.0
+                delta = steps * bar.singleStep()
+            if delta:
+                bar.setValue(bar.value() - int(delta))
+        event.ignore()
+        return True
+
+    @staticmethod
+    def _value_owner(widget: QWidget) -> QWidget | None:
+        current: QWidget | None = widget
+        while current is not None:
+            if isinstance(current, VALUE_WIDGETS):
+                return current
+            if isinstance(current, QAbstractScrollArea):
+                return None
+            current = current.parentWidget()
+        return None
+
+    @staticmethod
+    def _scroll_parent(widget: QWidget) -> QScrollArea | None:
+        current: QWidget | None = widget.parentWidget()
+        while current is not None:
+            if isinstance(current, QScrollArea):
+                return current
+            current = current.parentWidget()
+        return None
 
 
 class Card(QFrame):

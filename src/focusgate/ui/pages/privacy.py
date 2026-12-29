@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_NAME, __version__
+from ..dialogs import ask_passphrase
 from ..widgets import Card, ListEditor, PageHeader, Toggle, form_row
 
 
@@ -245,6 +246,24 @@ class PrivacyPage(QWidget):
         backup_card.body.addWidget(self.backup_msg)
         root.addWidget(backup_card)
 
+        # ---------------------------------------------------------- reset to defaults
+        reset_card = Card(
+            "Reset to defaults",
+            "Factory reset this app: all settings, both API keys, your study context, feedback, "
+            "study presets, learning data, study progress and history are deleted. This cannot be undone.",
+        )
+        r_row = QHBoxLayout()
+        reset_btn = QPushButton("Reset app to defaults...")
+        reset_btn.setObjectName("danger")
+        reset_btn.clicked.connect(self._reset_defaults)
+        r_row.addWidget(reset_btn)
+        self.reset_msg = QLabel("")
+        self.reset_msg.setObjectName("hint")
+        self.reset_msg.setWordWrap(True)
+        r_row.addWidget(self.reset_msg, 1)
+        reset_card.body.addLayout(r_row)
+        root.addWidget(reset_card)
+
         # ---------------------------------------------------------- about
         about_card = Card("About")
         about = QLabel(
@@ -365,6 +384,28 @@ class PrivacyPage(QWidget):
         self.lock_msg.setText(message)
         self.lock_msg.setStyleSheet("color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;")
         self.refresh()
+
+    def _reset_defaults(self) -> None:
+        answer = QMessageBox.question(
+            self, "Reset FocusGate to defaults",
+            "Reset FocusGate to defaults?\n\n"
+            "This deletes all settings, both API keys, your study context, feedback, study presets, "
+            "learning data, study progress and history. This cannot be undone.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        passphrase = ""
+        if self.ctrl.lock_enabled():
+            typed = ask_passphrase(self, "Reset is locked")
+            if typed is None:
+                return
+            passphrase = typed
+        ok, message = self.ctrl.reset_to_defaults(passphrase)
+        self.reset_msg.setText(message)
+        self.reset_msg.setStyleSheet(
+            "color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;"
+        )
 
     def _export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export settings", "focusgate-settings.json", "JSON files (*.json)")

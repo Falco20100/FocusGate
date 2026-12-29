@@ -156,6 +156,28 @@ class MonitorEngine:
     def request_check_soon(self) -> None:
         self._wake.set()
 
+    def reset_runtime(self) -> None:
+        """Forget in-memory caches, cooling-off blocks and pending close prompts."""
+        with self._lock:
+            pending = self._pending
+            if pending is not None:
+                pending.done = True
+                self._pending = None
+                if pending.timer is not None:
+                    pending.timer.cancel()
+            self._last_nudge.clear()
+            self._last_enforced.clear()
+            self._ai_cache.clear()
+            self._trust_cache.clear()
+            self._strikes.clear()
+            self._cooldowns.clear()
+            self._last_site = ""
+            self._on_task_streak = 0
+            self._follow_up = False
+            self._prev_check_ts = None
+            self.next_check_ts = None
+        self._wake.set()
+
     def _run(self) -> None:
         while not self._stop.is_set():
             delay = self._step()

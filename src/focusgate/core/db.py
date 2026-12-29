@@ -173,6 +173,15 @@ class ContextDB:
             self._conn.execute("DELETE FROM corrections")
             self._conn.commit()
 
+    def reset_all(self) -> None:
+        """Reset to defaults: context form, feedback, check history and study presets."""
+        with self._lock:
+            self._conn.execute("DELETE FROM profile")
+            self._conn.execute("DELETE FROM corrections")
+            self._conn.execute("DELETE FROM checks")
+            self._conn.execute("DELETE FROM presets")
+            self._conn.commit()
+
     # ------------------------------------------------------------------ feedback
     def add_correction(self, ts: float, app: str, verdict: str, note: str = "") -> None:
         app = (app or "").strip().lower()[:80]

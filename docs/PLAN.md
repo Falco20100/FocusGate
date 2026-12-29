@@ -661,3 +661,25 @@ fields overlapped and buttons were cut off. The page now sits in a scroll area l
 Rules and Context. Checked with real-platform grabs at 1180x780 and 1020x700: all six
 pages render correctly, and the Provider page scrolls to the second-opinion card.
 Only the Provider page had the fault.
+
+---
+
+## 23. v1.3.3: wheel guard and reset app to defaults
+
+- **Wheel guard** (`WheelGuard` in `ui/widgets.py`, installed on the QApplication in
+  `FocusGateApplication`): a mouse wheel over a spin box, drop-down, slider or dial
+  never changes its value. The event scrolls the nearest `QScrollArea` instead.
+  This stops accidental setting changes while scrolling a page. Dialogs outside a
+  scroll area also ignore the wheel on these fields. Arrow keys, typing and clicks
+  still change values.
+- **Reset app to defaults** (Privacy & System -> Reset to defaults): deletes config
+  (back to `AppConfig()` defaults), both API keys, context form, feedback, checks,
+  study presets, history, study progress/timers, in-memory cooling-off blocks and
+  caches, and removes the Start with Windows entry. If the commitment lock is on, the
+  passphrase is required. The setup wizard is not shown again (`onboarding_done` is
+  kept true).
+- Tests: `tests/test_reset.py` covers DB reset, state reset, controller reset,
+  passphrase gate and the wheel guard. All 89 tests pass. Real-page check: wheel on
+  Provider combo and Rules min-interval spin box scrolled the page (0 -> 20 px) and
+  kept the values (index 0, timeout 30, interval 5 s); reset restored llama3.2 and
+  empty block lists.
