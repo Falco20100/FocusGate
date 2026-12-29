@@ -79,7 +79,7 @@ class Harness:
 
     def _enforce(self, hwnd, pid, exe, action, strict):
         self.enforced.append((hwnd, pid, exe, action, strict))
-        return "closed" if action == "close" else "minimized"
+        return {"close": "closed", "close_tab": "tab_closed"}.get(action, "minimized")
 
 
 def test_blocked_app_is_closed_nudged_and_logged(tmp_path):
@@ -132,6 +132,15 @@ def test_minimize_action_setting(tmp_path):
     assert h.history.recent(10, kind="nudge")[0]["action"] == "minimized"
 
 
+def test_browser_minimize_action_keeps_browser(tmp_path):
+    rules = RulesConfig(blocked=["chrome.exe"], action="minimize", custom_nudges=["Back."])
+    h = Harness(tmp_path, rules, FakeAI())
+    h.win = ActiveWindow(hwnd=3, pid=4, exe="chrome.exe", title="Distraction")
+    h.engine._step()
+    assert h.enforced == [(3, 4, "chrome.exe", "minimize", False)]
+    assert h.history.recent(10, kind="nudge")[0]["action"] == "minimized"
+
+
 def test_ai_failure_uses_title_fallback(tmp_path):
     rules = RulesConfig(fallback_keywords=["youtube"], custom_nudges=["Back to work now."])
     ai = FakeAI(error=AIError("Connection refused"))
@@ -143,11 +152,41 @@ def test_ai_failure_uses_title_fallback(tmp_path):
     snap = h.engine.snapshot()
     assert snap["last_error"] == "Connection refused"
     assert snap["last_scan_ok"] is False
-    assert h.enforced == [(7, 8, "chrome.exe", "close", False)]
+    assert h.enforced == [(7, 8, "chrome.exe", "close_tab", False)]
     entry = h.history.recent(10, kind="nudge")[0]
     assert entry["source"] == "fallback"
-    assert entry["action"] == "closed"
+    assert entry["action"] == "tab_closed"
     assert h.state.data.goal_seconds == 0
+
+
+def test_browser_distraction_closes_only_the_tab(tmp_path):
+    from focusgate.win.enforcer import target_action
+
+    assert target_action("chrome.exe", "close") == "close_tab"
+    assert target_action("FIREFOX.EXE", "close") == "close_tab"
+    assert target_action("msedge.exe", "minimize") == "minimize"
+    assert target_action("steam.exe", "close") == "close"
+
+    rules = RulesConfig(fallback_keywords=["youtube"], custom_nudges=["Back to work now."])
+    ai = FakeAI(error=AIError("Connection refused"))
+    shot = Screenshot(jpeg=b"jpeg", width=10, height=10, is_black=False)
+    h = Harness(tmp_path, rules, ai, screenshot=shot)
+    h.win = ActiveWindow(hwnd=21, pid=22, exe="firefox.exe", title="Funny cats - YouTube")
+    h.engine._step()
+    assert h.enforced == [(21, 22, "firefox.exe", "close_tab", False)]
+    assert h.history.recent(10, kind="nudge")[0]["action"] == "tab_closed"
+
+
+def test_browser_close_warning_says_tab(tmp_path):
+    rules = RulesConfig(fallback_keywords=["youtube"], close_warning_s=10, custom_nudges=["Back."])
+    ai = FakeAI(error=AIError("Connection refused"))
+    shot = Screenshot(jpeg=b"jpeg", width=10, height=10, is_black=False)
+    h = Harness(tmp_path, rules, ai, screenshot=shot)
+    h.win = ActiveWindow(hwnd=21, pid=22, exe="chrome.exe", title="Funny cats - YouTube")
+    h.engine._step()
+    assert h.enforced == []
+    assert h.prompts and h.prompts[0]["title"] == "Close this tab?"
+    assert "This tab closes in 10 seconds" in h.prompts[0]["body"]
 
 
 def test_ai_failure_without_keyword_match_does_not_block(tmp_path):

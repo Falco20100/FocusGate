@@ -3,8 +3,8 @@
 An open-source, AI-powered dynamic app blocker for Windows 10/11, built for self-management.
 
 FocusGate watches your screen at random intervals (5–20 seconds by default), asks an AI
-model whether you are on-task or distracted, closes the distracting window and nudges
-you back to work. Verified on-task time fills your study goal. When the goal is done
+model whether you are on-task or distracted, closes the distracting window (in a browser,
+only the active tab) and nudges you back to work. Verified on-task time fills your study goal. When the goal is done
 (or you submit proof of finished work), distracting apps are unblocked for a break.
 
 All AI calls go through [tinyllm](https://github.com/zozoheir/tinyllm), so any provider
@@ -46,7 +46,7 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.3.3.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.3.4.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -85,12 +85,15 @@ for your Windows account.
    added to the local habit counts. The nudge prompt uses your chosen tone.
 6. On a distraction a banner can wait a few seconds first (warning before closing,
    10 s by default): **Close now**, or **That was on-task** to cancel and teach the app.
-   Then the window is closed (`WM_CLOSE`, optional Strict mode) or minimized, and a
+   Then the window is closed (`WM_CLOSE`, optional Strict mode) or minimized. In a
+   browser, FocusGate closes only the active tab (Ctrl+W): the browser window and
+   your other tabs stay open. The warning then says **Close this tab?**. And a
    Windows toast (with a **That was on-task** button) plus an optional on-screen banner
    with the same button show the nudge. System windows (`explorer.exe`, FocusGate
    itself, and others) are never touched. With the friction ladder on, the first
    distraction is only a nudge and a third one starts a cooling-off block (the app is
-   closed again at once; a blocked site is shown as a block page in its tab).
+   closed again at once; a blocked site is shown as a block page in its tab). On a
+   browser the close step also sends Ctrl+W to the active tab, never `WM_CLOSE`.
    With the trust guard on, an app you marked on-task 2+ times needs AI confidence 0.90
    before FocusGate closes it. Blocked and allowed sites are checked before the AI;
    private apps and sites are never screenshotted or sent to the AI.
@@ -116,7 +119,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.3.3.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.3.4.exe`.
 
 Run from source:
 

@@ -175,7 +175,7 @@ def test_sure_ai_verdict_still_closes_and_credits(tmp_path):
     h = Harness(tmp_path, RulesConfig(custom_nudges=["Back."]), ai, screenshot=shot)
     h.win = ActiveWindow(hwnd=7, pid=8, exe="chrome.exe", title="Steam Summer Sale")
     h.engine._step()
-    assert h.enforced == [(7, 8, "chrome.exe", "close", False)]
+    assert h.enforced == [(7, 8, "chrome.exe", "close_tab", False)]
     assert h.engine.snapshot()["last_result"]["observed"] == "Steam summer sale page"
 
 
@@ -271,9 +271,10 @@ def test_browser_tab_address_helps_rules_and_ai(tmp_path):
     h = Harness(tmp_path, RulesConfig(blocked=["youtube"], custom_nudges=["Back."]), FakeAI(), tab_report_fn=report)
     h.win = ActiveWindow(hwnd=3, pid=4, exe="chrome.exe", title="Algebra lecture - video")
     h.engine._step()
-    assert h.enforced == [(3, 4, "chrome.exe", "close", False)]
+    assert h.enforced == [(3, 4, "chrome.exe", "close_tab", False)]
     entry = h.history.recent(5, kind="nudge")[0]
     assert entry["source"] == "rules"
+    assert entry["action"] == "tab_closed"
     assert "page address" in entry["reason"].lower()
     assert h.engine.snapshot()["current_site"] == url
 

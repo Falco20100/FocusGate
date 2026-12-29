@@ -594,10 +594,12 @@ class MonitorEngine:
         app = win.exe or (win.title or "unknown app")[:40]
         now2 = self._clock()
         exe_key = (win.exe or "").lower()
-        outcome = self._enforce(win.hwnd, win.pid, win.exe, rules.action, rules.strict_mode)
+        # A browser distraction closes the active tab only, never the browser window.
+        wanted = "close_tab" if rules.action == "close" and exe_key in BROWSER_EXES else rules.action
+        outcome = self._enforce(win.hwnd, win.pid, win.exe, wanted, rules.strict_mode)
         action = outcome or "none"
         self._last_enforced[exe_key] = now2
-        if outcome in ("closed", "killed", "minimized"):
+        if outcome in ("closed", "killed", "minimized", "tab_closed"):
             self._follow_up = True
         nudge = self._pick_nudge(cfg)
         last_nudge = self._last_nudge.get(exe_key, 0.0)
@@ -620,12 +622,18 @@ class MonitorEngine:
         pending.timer = timer
         timer.start()
         if self._prompt is not None:
+            is_browser = (win.exe or "").strip().lower() in BROWSER_EXES
             self._prompt({
                 "kind": "warning",
-                "title": "Close this app?",
+                "title": "Close this tab?" if is_browser else "Close this app?",
                 "body": (
                     f"{win.exe or win.title or 'This app'} looks like a distraction. "
-                    f"It closes in {rules.close_warning_s} seconds. Save your work, or tell FocusGate it was on-task."
+                    + (
+                        f"This tab closes in {rules.close_warning_s} seconds. "
+                        if is_browser else
+                        f"It closes in {rules.close_warning_s} seconds. "
+                    )
+                    + "Save your work, or tell FocusGate it was on-task."
                 ),
                 "app": win.exe or (win.title or "")[:40],
                 "seconds": int(rules.close_warning_s),

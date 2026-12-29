@@ -35,6 +35,7 @@ ACTION_LABELS = {
     "cooldown": "Cooldown",
     "nudge_only": "Nudge only",
     "tab_block": "Tab blocked",
+    "tab_closed": "Tab closed",
     "warning": "Warning",
 }
 

@@ -686,6 +686,38 @@ Only the Provider page had the fault.
 
 ---
 
+## 25. v1.3.4: a browser distraction closes only the tab
+
+On a distraction inside a browser, FocusGate now closes the active tab only. It
+never sends `WM_CLOSE` or kills the browser process. The browser window and the
+other tabs stay open.
+
+- `win/enforcer.py`: new `target_action(exe, action)` maps `close` to `close_tab`
+  for every exe in `BROWSER_EXES` (Chrome, Edge, Firefox, Brave, Opera, Vivaldi,
+  Arc, Waterfox). `enforce(..., "close_tab")` brings the browser window to the
+  foreground (`_focus_window`, with `AttachThreadInput` so it works while the
+  FocusGate banner has focus), verifies it is in the foreground, then sends
+  Ctrl+W (`_send_ctrl_w`). It returns `tab_closed`. The safety mapping is also
+  inside `enforce`, so a direct `close` call on a browser keeps the window.
+- `core/monitor.py` `_complete_close`: a browser with rule action `close` passes
+  `close_tab` to the enforcer. `minimize` still minimizes the window. The close
+  warning says **Close this tab?** and "This tab closes in N seconds." for
+  browsers. The nudge history shows action `tab_closed`; the dashboard label is
+  "Tab closed".
+- Limits: if the distracting tab is the last tab of the window, the browser
+  itself closes the window (normal Ctrl+W behaviour). A tab block from the
+  browser extension (blocked sites, cooling-off) is unchanged: the extension
+  shows the local block page in that tab.
+- Tests: `test_browser_distraction_closes_only_the_tab`,
+  `test_browser_close_warning_says_tab`, `test_browser_minimize_action_keeps_browser`;
+  browser expectations updated to `close_tab`/`tab_closed`. All 92 tests pass.
+  Live check: Edge with two tabs (FG-FIRST, FG-SECOND), another window in front;
+  `enforce(hwnd, pid, "msedge.exe", "close")` returned `tab_closed`, the window
+  stayed open and its title changed from "FG-FIRST and 1 more page" to
+  "FG-SECOND", so only the active tab was closed.
+
+---
+
 ## 24. Firefox download: ship a .zip
 
 Firefox blocks a direct click on an unsigned `.xpi` with "Firefox has prevented
