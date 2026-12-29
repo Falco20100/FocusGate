@@ -650,3 +650,14 @@ App version 1.3.1. No app logic change from 1.3.0; the release ships the extensi
 1.1.2 (Firefox package, browser/chrome API alias, block page Close this tab via the
 tabs API) with a rebuilt installer. Release assets: installer, Firefox `.xpi`,
 Chromium `.zip`. `scripts/build_extension.py` now also writes the Chromium zip.
+
+---
+
+## 22. v1.3.2: AI Provider page scroll fix
+
+On a small window (or high Windows display scaling), the AI Provider page was taller
+than the window and had no scroll area. Qt then squashed the cards: labels and input
+fields overlapped and buttons were cut off. The page now sits in a scroll area like
+Rules and Context. Checked with real-platform grabs at 1180x780 and 1020x700: all six
+pages render correctly, and the Provider page scrolls to the second-opinion card.
+Only the Provider page had the fault.

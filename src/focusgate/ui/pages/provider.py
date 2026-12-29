@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -26,14 +27,26 @@ class ProviderPage(QWidget):
         self._prev_preset = "ollama"
         self._testing = False
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 22, 28, 22)
-        root.setSpacing(14)
-        root.addWidget(PageHeader(
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(28, 22, 28, 14)
+        outer.setSpacing(12)
+        outer.addWidget(PageHeader(
             "AI Provider",
             "Any provider works: local Ollama, llama.cpp or LM Studio, or a cloud API. "
             "All model calls go through tinyllm.",
         ))
+
+        # The page is taller than a small window: scroll instead of squashing the fields.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        content.setObjectName("scrollContent")
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 8, 8)
+        root.setSpacing(14)
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
 
         card = Card("Provider and model")
         form = card.body

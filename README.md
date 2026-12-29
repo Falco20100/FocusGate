@@ -46,7 +46,7 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.3.1.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.3.2.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.3.1.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.3.2.exe`.
 
 Run from source:
 
