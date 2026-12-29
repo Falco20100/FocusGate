@@ -40,6 +40,10 @@ def history_path() -> Path:
     return app_data_dir() / "history.jsonl"
 
 
+def db_path() -> Path:
+    return app_data_dir() / "focusgate.db"
+
+
 def proofs_dir() -> Path:
     path = app_data_dir() / "proofs"
     path.mkdir(parents=True, exist_ok=True)

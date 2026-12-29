@@ -74,6 +74,7 @@ class AIEngine:
         task: str,
         allowed: list[str],
         blocked: list[str],
+        context: str = "",
     ) -> Classification:
         ai = FocusAI(provider, api_key)
         starting_mode = self.effective_mode(provider)
@@ -90,18 +91,18 @@ class AIEngine:
                 if mode == "vision":
                     if not jpeg:
                         raise VisionUnsupported("No screenshot available.")
-                    return await ai.classify_vision(jpeg, exe, title, task, allowed, blocked)
+                    return await ai.classify_vision(jpeg, exe, title, task, allowed, blocked, context=context)
                 if mode == "ocr":
                     text = ocr_text()
                     if not text.strip():
                         last_error = AIError("OCR found no text on screen.")
                         continue
                     result = await ai.classify_text(
-                        exe, title, task, allowed, blocked, ocr_text=text, source="ocr"
+                        exe, title, task, allowed, blocked, ocr_text=text, source="ocr", context=context
                     )
                 else:
                     result = await ai.classify_text(
-                        exe, title, task, allowed, blocked, ocr_text="", source="title"
+                        exe, title, task, allowed, blocked, ocr_text="", source="title", context=context
                     )
                 if mode != starting_mode and provider.input_mode == "auto":
                     self._downgraded[self._key(provider)] = mode
@@ -117,9 +118,12 @@ class AIEngine:
         raise AIError(str(last_error)) from last_error
 
     # ------------------------------------------------------------------ nudge
-    async def nudge(self, provider: ProviderConfig, api_key: str, *, app: str, task: str) -> str:
+    async def nudge(
+        self, provider: ProviderConfig, api_key: str, *, app: str, task: str,
+        tone: str = "", context: str = "",
+    ) -> str:
         ai = FocusAI(provider, api_key)
-        result = await ai.nudge(app, task)
+        result = await ai.nudge(app, task, tone=tone, context=context)
         return result.message
 
     # ------------------------------------------------------------------ test

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import APP_NAME, APP_USER_MODEL_ID, __version__, paths
 from .core.config import export_config, import_config, load_config, save_config
+from .core.db import ContextDB
 from .core.history import History
 from .core.models import AppConfig, ProviderConfig, RulesConfig, SystemConfig
 from .core.monitor import MonitorEngine
@@ -50,6 +51,7 @@ class Controller(QObject):
         self.config: AppConfig = load_config()
         self.history = History()
         self.secrets = SecretStore()
+        self.db = ContextDB()
         self.state = StudyState(rules=lambda: self.config.rules)
         self._engine = MonitorEngine(
             config_getter=lambda: self.config,
@@ -60,6 +62,7 @@ class Controller(QObject):
             window_fn=get_active_window,
             enforce_fn=lambda hwnd, pid, exe, action, strict: enforce(hwnd, pid, exe, action, strict),
             notify_fn=lambda title, body, overlay: self.notification.emit(title, body, overlay),
+            knowledge=self.db,
         )
 
     # ------------------------------------------------------------------ lifecycle
@@ -68,6 +71,10 @@ class Controller(QObject):
 
     def shutdown(self) -> None:
         self._engine.stop()
+        try:
+            self.db.close()
+        except Exception:
+            pass
 
     def data_dir(self) -> Path:
         return paths.app_data_dir()
@@ -102,6 +109,38 @@ class Controller(QObject):
 
     def clear_history(self) -> None:
         self.history.clear()
+
+    # ------------------------------------------------------------------ context and habits
+    def save_profile(self, profile: dict[str, str]) -> tuple[bool, str]:
+        try:
+            self.db.save_profile(profile)
+        except Exception as exc:
+            return False, f"Could not save your context: {exc}"
+        self._engine.request_check_soon()
+        return True, "Context saved. FocusGate adds it to the next AI check."
+
+    def add_feedback(self, app: str, verdict: str, note: str = "") -> tuple[bool, str]:
+        app = (app or "").strip().lower()
+        if not app:
+            return False, "Type or choose an app name first, for example steam.exe."
+        try:
+            self.db.add_correction(time.time(), app, verdict, note)
+        except Exception as exc:
+            return False, f"Could not save the feedback: {exc}"
+        self._engine.request_check_soon()
+        if verdict == "on_task":
+            return True, f"Learned: {app} is on-task for you. FocusGate now treats it as on-task."
+        return True, f"Learned: {app} is a distraction for you. FocusGate now treats it as a distraction."
+
+    def delete_feedback(self, correction_id: int) -> None:
+        self.db.delete_correction(correction_id)
+        self._engine.request_check_soon()
+
+    def forget_app_history(self, app: str) -> None:
+        self.db.delete_app_history(app)
+
+    def forget_learning(self) -> None:
+        self.db.clear_learning()
 
     # ------------------------------------------------------------------ settings
     def save_provider(self, provider: ProviderConfig, key_text: str) -> tuple[bool, str]:

@@ -19,21 +19,25 @@ class FakeAI:
         self.nudge_text = nudge
         self.nudge_error = nudge_error
         self.classify_calls = 0
+        self.classify_kwargs: dict = {}
+        self.nudge_kwargs: dict = {}
 
     async def classify(self, provider, api_key, **kwargs):
         self.classify_calls += 1
+        self.classify_kwargs = kwargs
         if self.error:
             raise self.error
         return self.result
 
-    async def nudge(self, provider, api_key, *, app, task):
+    async def nudge(self, provider, api_key, *, app, task, tone="", context=""):
+        self.nudge_kwargs = {"app": app, "task": task, "tone": tone, "context": context}
         if self.nudge_error:
             raise self.nudge_error
         return self.nudge_text
 
 
 class Harness:
-    def __init__(self, tmp_path, rules: RulesConfig, ai: FakeAI, *, locked: bool = False, screenshot=None):
+    def __init__(self, tmp_path, rules: RulesConfig, ai: FakeAI, *, locked: bool = False, screenshot=None, knowledge=None):
         self.cfg = AppConfig(rules=rules)
         self.cfg.task_description = "Calculus homework"
         self.now = [1000.0]
@@ -58,6 +62,7 @@ class Harness:
             notify_fn=lambda t, b, o: self.notified.append((t, b, o)),
             locked_fn=lambda: self.locked,
             ai=ai,
+            knowledge=knowledge,
             clock=lambda: self.now[0],
         )
 

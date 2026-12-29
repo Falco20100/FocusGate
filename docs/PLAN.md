@@ -468,3 +468,33 @@ light theme only, English only.
   `--diagnose` and `--selftest` pass, silent uninstall removes program and shortcuts.
 - The "that was on-task" feedback button from the risk table is not in v1; the
   Allowed list and the nudge log cover the same need for now.
+
+---
+
+## 16. v1.1.0: context and habits
+
+- New SQLite database `%APPDATA%\FocusGate\focusgate.db` (`core/db.py`, `ContextDB`):
+  - `profile` table: study context form keys `focus`, `subjects`, `resources`,
+    `distractions`, `notes`, `nudge_tone`.
+  - `checks` table: one row per verdict (ts, app, category, on_task, confidence,
+    source). Keeps the last 5000 rows. App name and verdict only, no titles or OCR text.
+  - `corrections` table: feedback lines (ts, app, verdict `on_task`/`distraction`, note).
+- Learned rules: simple majority of feedback per app (one feedback line is enough;
+  a tie cancels the rule). `classify_by_rules(..., learned=...)` applies them after the
+  explicit blocked/allowed lists and before the AI, with `source="learned"`. System
+  windows are still never touched.
+- Context text (`ContextDB.context_text`, max 1500 chars) is added to the classify
+  system prompt; tone and a shorter context go to the nudge prompt. Implemented in
+  `ai/functions.py` and forwarded by `AIEngine.classify` / `AIEngine.nudge`.
+- `MonitorEngine(knowledge=...)` reads learned rules and context for each check, passes
+  context to the AI, passes tone/context to nudge generation (also in the AI-failure
+  fallback), and records every verdict in `checks`.
+- New UI page **Context & Habits** (`ui/pages/context.py`): study context form with
+  Save, feedback form with app/verdict/note and list with delete, habits table
+  (App, Checks, On-task, Distracted, Last seen) with "Forget selected app" and
+  "Forget all habits and feedback". Privacy page lists `focusgate.db`.
+- Tested: unit tests for the DB, learned rules, prompts, and engine integration; live
+  check with Ollama `llama3.2:1b`: context reached the prompt, verdict and nudge came
+  back; UI screenshot of the new page checked.
+- Version 1.1.0. Existing 1.0.0 users keep their config; the database is created on
+  first start.

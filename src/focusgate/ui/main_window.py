@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from .dialogs import PauseDialog
 from .icons import logo_pixmap
+from .pages.context import ContextPage
 from .pages.dashboard import DashboardPage
 from .pages.privacy import PrivacyPage
 from .pages.provider import ProviderPage
@@ -29,6 +30,7 @@ NAV_ITEMS = [
     ("dashboard", "Dashboard"),
     ("provider", "AI Provider"),
     ("rules", "Rules && Intervals"),
+    ("context", "Context && Habits"),
     ("privacy", "Privacy && System"),
 ]
 
@@ -118,6 +120,7 @@ class MainWindow(QMainWindow):
         self._pages["dashboard"] = DashboardPage(ctrl)
         self._pages["provider"] = ProviderPage(ctrl)
         self._pages["rules"] = RulesPage(ctrl)
+        self._pages["context"] = ContextPage(ctrl)
         self._pages["privacy"] = PrivacyPage(ctrl)
         for key, _ in NAV_ITEMS:
             self.stack.addWidget(self._pages[key])
@@ -139,7 +142,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         for k, btn in self._nav_buttons.items():
             btn.setChecked(k == key)
-        if key == "privacy":
+        if key in ("privacy", "context"):
             page.refresh()
 
     def current_page_key(self) -> str:
@@ -206,6 +209,8 @@ class MainWindow(QMainWindow):
     def reload_settings_pages(self) -> None:
         self._pages["provider"].load_from_config()
         self._pages["rules"].load_from_config()
+        self._pages["context"].load_form()
+        self._pages["context"].refresh()
         self._pages["privacy"].refresh()
 
     # ------------------------------------------------------------------ close to tray

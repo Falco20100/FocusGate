@@ -38,6 +38,9 @@ QMainWindow, QDialog, QWidget#root {{
 QWidget#page {{
     background: {BG};
 }}
+QWidget#scrollContent {{
+    background: transparent;
+}}
 QLabel#pageTitle {{
     font-size: 22px;
     font-weight: 700;

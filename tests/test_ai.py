@@ -59,24 +59,29 @@ class _FakeAI:
     vision_calls: list = []
     text_calls: list = []
     nudge_calls: list = []
+    contexts: list = []
+    nudge_kwargs: dict = {}
 
     def __init__(self, provider, api_key=""):
         self.provider = provider
         self.api_key = api_key
 
-    async def classify_vision(self, jpeg, exe, title, task, allowed, blocked):
+    async def classify_vision(self, jpeg, exe, title, task, allowed, blocked, context=""):
         type(self).vision_calls.append(exe)
+        type(self).contexts.append(context)
         raise VisionUnsupported("model does not support image input")
 
-    async def classify_text(self, exe, title, task, allowed, blocked, *, ocr_text="", source="title"):
+    async def classify_text(self, exe, title, task, allowed, blocked, *, ocr_text="", source="title", context=""):
         type(self).text_calls.append((exe, ocr_text, source))
+        type(self).contexts.append(context)
         return Classification(
             on_task=True, confidence=0.8, category="study",
             evidence=f"seen via {source}", source=source,
         )
 
-    async def nudge(self, app, task):
+    async def nudge(self, app, task, *, tone="", context=""):
         type(self).nudge_calls.append(app)
+        type(self).nudge_kwargs = {"tone": tone, "context": context}
         return Nudge(message="Back to chapter 3.")
 
 
@@ -139,11 +144,16 @@ def test_engine_propagates_provider_errors(monkeypatch):
 
 
 def test_engine_nudge_and_test_connection(monkeypatch):
-    _FakeAI.nudge_calls, _FakeAI.text_calls = [], []
+    _FakeAI.nudge_calls, _FakeAI.text_calls, _FakeAI.contexts = [], [], []
     monkeypatch.setattr(adapter_mod, "FocusAI", _FakeAI)
     engine = adapter_mod.AIEngine(ocr_fn=lambda jpeg: "")
     provider = ProviderConfig(preset="ollama", model="llama3.2:1b")
-    assert asyncio.run(engine.nudge(provider, "", app="steam.exe", task="Calculus")) == "Back to chapter 3."
+    assert asyncio.run(engine.nudge(provider, "", app="steam.exe", task="Calculus", tone="Short and direct", context="ctx")) == "Back to chapter 3."
+    assert _FakeAI.nudge_kwargs == {"tone": "Short and direct", "context": "ctx"}
+    asyncio.run(engine.classify(
+        provider, "", jpeg=None, exe="chrome.exe", title="x", task="Calculus", allowed=[], blocked=[], context="My context",
+    ))
+    assert _FakeAI.contexts[-1] == "My context"
     result = asyncio.run(engine.test_connection(provider, ""))
     assert result["ok"] is True
     assert result["model"] == "ollama_chat/llama3.2:1b"

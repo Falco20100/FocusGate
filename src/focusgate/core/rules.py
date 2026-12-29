@@ -64,8 +64,12 @@ def classify_by_rules(
     own_exe: str = "focusgate.exe",
     use_fallback_keywords: bool = False,
     fallback_keywords: list[str] | None = None,
+    learned: dict[str, str] | None = None,
 ) -> dict | None:
     """Apply the fast rules.
+
+    Order: FocusGate and system windows, allowed apps, blocked apps, learned
+    feedback rules, blocked title keywords, optional fallback keywords.
 
     Returns None when the AI is needed. Otherwise returns a dict with keys
     on_task, confidence, category, evidence, source, matched.
@@ -92,6 +96,17 @@ def classify_by_rules(
         return {
             "on_task": False, "confidence": 1.0, "category": "distraction",
             "evidence": f"{hit} is on your blocked list", "source": "rules", "matched": hit,
+        }
+    rule = (learned or {}).get(exe_l)
+    if rule == "on_task":
+        return {
+            "on_task": True, "confidence": 0.95, "category": "study",
+            "evidence": f"Your feedback says {exe} is on-task", "source": "learned", "matched": exe,
+        }
+    if rule == "distraction":
+        return {
+            "on_task": False, "confidence": 0.95, "category": "distraction",
+            "evidence": f"Your feedback says {exe} is a distraction", "source": "learned", "matched": exe,
         }
     hit = match_keyword(blocked, title)
     if hit:

@@ -35,10 +35,10 @@ def _tinyllm():
 
 
 # --------------------------------------------------------------------- prompts
-def classify_system_prompt(task: str, allowed: list[str], blocked: list[str]) -> str:
+def classify_system_prompt(task: str, allowed: list[str], blocked: list[str], context: str = "") -> str:
     allowed_txt = ", ".join(allowed) if allowed else "none listed"
     blocked_txt = ", ".join(blocked) if blocked else "none listed"
-    return (
+    prompt = (
         "You are FocusGate, a strict but fair focus classifier for a self-management app.\n"
         f"The user's declared task is: \"{task}\".\n"
         f"Apps/titles the user marked as allowed: {allowed_txt}.\n"
@@ -50,23 +50,43 @@ def classify_system_prompt(task: str, allowed: list[str], blocked: list[str]) ->
         "If the task itself is about one of those topics, judge by the specific content.\n"
         "If the screen shows no clear activity or is unreadable, use category unknown and "
         "set on_task to true.\n"
+    )
+    context = (context or "").strip()
+    if context:
+        prompt += (
+            "Context the user gave about their study and habits. Use it to judge better: "
+            "if it says something is on-task for this user, treat it as on-task unless the "
+            "screen clearly shows something unrelated.\n"
+            f"{context[:1500]}\n"
+        )
+    prompt += (
         "Reply with ONE JSON object and nothing else, with exactly these keys:\n"
         "{\"on_task\": true or false, \"confidence\": number from 0 to 1, "
         "\"category\": \"study\" or \"neutral\" or \"distraction\" or \"unknown\", "
         "\"evidence\": \"one short sentence about what you saw\"}"
     )
+    return prompt
 
 
-def nudge_system_prompt(task: str) -> str:
-    return (
-        "You are FocusGate, a firm but kind focus coach.\n"
+def nudge_system_prompt(task: str, tone: str = "", context: str = "") -> str:
+    tone = (tone or "").strip() or "Firm but kind"
+    prompt = (
+        "You are FocusGate, a focus coach.\n"
         f"The user's declared task is: \"{task}\".\n"
+        f"Tone for your message: {tone}.\n"
         "The user just got distracted. Write ONE short nudge message that tells them to "
         "stop and get back to their task.\n"
         "Rules: at most 160 characters, one or two sentences, no emojis, no hashtags, "
         "do not insult the user, mention the distracting app or site if it is known.\n"
-        "Reply with ONE JSON object and nothing else: {\"message\": \"...\"}"
     )
+    context = (context or "").strip()
+    if context:
+        prompt += (
+            "Context about the user (use it to make the nudge personal, do not list it):\n"
+            f"{context[:1200]}\n"
+        )
+    prompt += "Reply with ONE JSON object and nothing else: {\"message\": \"...\"}"
+    return prompt
 
 
 # --------------------------------------------------------------------- parsing
@@ -172,7 +192,8 @@ class FocusAI:
 
     # -- function 1: classify_state
     async def classify_vision(
-        self, jpeg: bytes, exe: str, title: str, task: str, allowed: list[str], blocked: list[str]
+        self, jpeg: bytes, exe: str, title: str, task: str, allowed: list[str], blocked: list[str],
+        context: str = "",
     ) -> Classification:
         _, Message, Text, TImage = _tinyllm()
         data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
@@ -182,7 +203,7 @@ class FocusAI:
             "A screenshot of the active screen is attached. Classify the activity."
         )
         messages = [
-            Message(role="system", content=classify_system_prompt(task, allowed, blocked)),
+            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context)),
             Message(role="user", content=[Text(context), TImage(data_url)]),
         ]
         try:
@@ -203,6 +224,7 @@ class FocusAI:
         *,
         ocr_text: str = "",
         source: str = "title",
+        context: str = "",
     ) -> Classification:
         _, Message, _, _ = _tinyllm()
         lines = [
@@ -215,21 +237,21 @@ class FocusAI:
         else:
             lines.append("No screenshot is available. Classify the activity from the window app and title only.")
         messages = [
-            Message(role="system", content=classify_system_prompt(task, allowed, blocked)),
+            Message(role="system", content=classify_system_prompt(task, allowed, blocked, context)),
             Message(role="user", content="\n".join(lines)),
         ]
         reply = await self._call(messages)
         return parse_classification(reply, source)
 
     # -- function 2: generate_nudge
-    async def nudge(self, app: str, task: str) -> Nudge:
+    async def nudge(self, app: str, task: str, *, tone: str = "", context: str = "") -> Nudge:
         _, Message, _, _ = _tinyllm()
         user = (
             f"The user was just distracted by: {app or 'an unknown app'}.\n"
             "Write the nudge message as JSON."
         )
         messages = [
-            Message(role="system", content=nudge_system_prompt(task)),
+            Message(role="system", content=nudge_system_prompt(task, tone, context)),
             Message(role="user", content=user),
         ]
         reply = await self._call(messages, max_tokens=120)

@@ -37,7 +37,7 @@ class PrivacyPage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         content = QWidget()
-        content.setStyleSheet("background: transparent;")
+        content.setObjectName("scrollContent")
         root = QVBoxLayout(content)
         root.setContentsMargins(0, 0, 8, 8)
         root.setSpacing(14)
@@ -62,7 +62,9 @@ class PrivacyPage(QWidget):
         stored = QLabel(
             "Stored files: config.json (settings), secrets.dat (API key, encrypted with Windows DPAPI), "
             "state.json (progress, timers), history.jsonl (metadata only: nudges, pauses, proofs), "
-            "proofs\\ (files you attached), logs\\ (diagnostics, no keys or screen content)."
+            "focusgate.db (your context form, per-app check counts, feedback rules), "
+            "proofs\\ (files you attached), logs\\ (diagnostics, no keys or screen content). "
+            "Screenshots are never stored. Titles and OCR text are not stored."
         )
         stored.setObjectName("hint")
         stored.setWordWrap(True)

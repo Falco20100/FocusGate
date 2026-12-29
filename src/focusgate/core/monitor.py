@@ -12,7 +12,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from ..ai.adapter import AIEngine
 from ..ai.runtime import AIError
@@ -24,6 +24,9 @@ from .rules import classify_by_rules
 from .scheduler import credit_cap, next_delay
 from .secrets import SecretStore
 from .state import StudyState
+
+if TYPE_CHECKING:
+    from .db import ContextDB
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +60,7 @@ class MonitorEngine:
         notify_fn: Callable[[str, str, bool], None],
         locked_fn: Callable[[], bool] = is_screen_locked,
         ai: AIEngine | None = None,
+        knowledge: "ContextDB | None" = None,
         rng: random.Random | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -64,6 +68,7 @@ class MonitorEngine:
         self.state = state
         self.history = history
         self.secrets = secrets
+        self.knowledge = knowledge
         self._capture = capture_fn
         self._window = window_fn
         self._enforce = enforce_fn
@@ -156,9 +161,17 @@ class MonitorEngine:
             self.current_window = win
             now = self._clock()
 
+        knowledge = self.knowledge
+        try:
+            learned = knowledge.learned_rules() if knowledge is not None else None
+            context = knowledge.context_text() if knowledge is not None else ""
+        except Exception:
+            log.exception("Could not read the context database")
+            learned, context = None, ""
+
         verdict = classify_by_rules(
             win.exe, win.title,
-            allowed_apps=rules.allowed_apps, blocked=rules.blocked,
+            allowed_apps=rules.allowed_apps, blocked=rules.blocked, learned=learned,
         )
         if verdict is not None:
             self._apply(now, win, verdict, credit=True)
@@ -187,6 +200,7 @@ class MonitorEngine:
                     jpeg=screenshot.jpeg if screenshot else None,
                     exe=win.exe, title=win.title, task=task,
                     allowed=rules.allowed_apps, blocked=rules.blocked,
+                    context=context,
                 )
             )
         except AIError as exc:
@@ -196,6 +210,7 @@ class MonitorEngine:
                 verdict = classify_by_rules(
                     win.exe, win.title,
                     allowed_apps=rules.allowed_apps, blocked=rules.blocked,
+                    learned=learned,
                     use_fallback_keywords=True,
                     fallback_keywords=rules.fallback_keywords,
                 )
@@ -230,6 +245,14 @@ class MonitorEngine:
             )
             self._log_events(events, now)
             pending = self.state.data.goal_met_pending_confirm
+        if self.knowledge is not None:
+            try:
+                self.knowledge.add_check(
+                    now, win.exe or "unknown", str(verdict.get("category", "unknown")),
+                    on_task, float(verdict.get("confidence", 0.0)), str(verdict.get("source", "vision")),
+                )
+            except Exception:
+                log.exception("Could not record a check in the context database")
 
         if pending:
             self.history.add("goal_met", app=win.exe or "unknown")
@@ -282,10 +305,14 @@ class MonitorEngine:
         try:
             loop = asyncio.new_event_loop()
             try:
+                knowledge = self.knowledge
+                tone = knowledge.tone() if knowledge is not None else ""
+                context = knowledge.context_text() if knowledge is not None else ""
                 message = loop.run_until_complete(
                     self.ai.nudge(
                         cfg.provider, self.secrets.get_api_key(),
                         app=app, task=cfg.task_description or "Studying / doing homework",
+                        tone=tone, context=context,
                     )
                 )
             finally:

@@ -18,13 +18,16 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
 - **Rules & Intervals**: random interval min/max, allowed apps, blocked apps and title
   words, action (Close by default, Minimize optional), Strict mode, study goal, break
   length, custom nudges, task description.
+- **Context & Habits**: a study context form (current focus, subjects, on-task apps and
+  sites, temptations, notes, nudge tone), a feedback form that teaches per-app rules
+  ("Discord is on-task for me"), and a table of habits learned from recent checks.
 - **Privacy & System**: local-first data in `%APPDATA%\FocusGate`, screenshots never
   saved to disk, start with Windows, export/import settings, clear history.
 - **Tray**: status, pause with a typed reason (15/30/60 min), resume, lock now, quit.
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.0.0.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.1.0.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -49,18 +52,23 @@ for your Windows account.
 1. The monitor thread waits a random delay between the minimum and maximum interval.
 2. It reads the active window and takes one downscaled screenshot into memory.
 3. Fast rules run first: allowed apps are on-task, blocked apps/title words are
-   distractions. Everything else goes to the AI.
+   distractions, and apps you gave feedback about use the learned verdict. Everything
+   else goes to the AI.
 4. Input mode **Auto** uses vision for multimodal model names, OCR (Windows built-in
    OCR) for text-only models, and falls back to the window title. A model that rejects
    images is downgraded automatically.
-5. On a distraction the window is closed (`WM_CLOSE`, optional Strict mode) or
+5. Your context goes into the AI prompt with every check: the notes from the
+   **Context & Habits** form, your feedback rules, and a short summary of observed
+   habits (for example "steam.exe was on-task in 0 of 2 checks"). Each check is also
+   added to the local habit counts. The nudge prompt uses your chosen tone.
+6. On a distraction the window is closed (`WM_CLOSE`, optional Strict mode) or
    minimized, and a Windows toast plus an optional on-screen banner show the nudge.
    System windows (`explorer.exe`, FocusGate itself, and others) are never touched.
-6. On-task, confident checks add the elapsed time to the goal. When the goal is met,
+7. On-task, confident checks add the elapsed time to the goal. When the goal is met,
    checks stop until you press **I finished my task** (a note plus an optional local
    proof file). That starts the break timer. The same button unlocks a break early
    with proof.
-7. If the provider fails, the title keyword fallback keeps blocking working and the
+8. If the provider fails, the title keyword fallback keeps blocking working and the
    dashboard shows the error.
 
 ## Build from source
@@ -75,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.0.0.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.1.0.exe`.
 
 Run from source:
 
@@ -109,10 +117,10 @@ branch (commit `82d1973`) and adds:
 
 ```
 src/focusgate/
-  core/    config, secrets (DPAPI), state machine, rules, history, monitor engine
+  core/    config, secrets (DPAPI), state machine, rules, history, db (context SQLite), monitor engine
   ai/      tinyllm runtime config, prompts + tinyllm calls, mode selection
   win/     capture, active window, enforcer, OCR, toast, startup
-  ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/privacy)
+  ui/      theme, widgets, dialogs, overlay, pages (dashboard/provider/rules/context/privacy)
   app.py   controller, tray, Qt application
 packaging/ entry.py, focusgate.spec (PyInstaller), focusgate.iss (Inno Setup), assets,
            tiktoken_cache/ (bundled BPE files so token counting works offline)
@@ -127,6 +135,9 @@ docs/PLAN.md  approved design plan and decisions
 - Screenshots exist only in memory during an AI call and are never written to disk.
 - API keys are encrypted with Windows DPAPI (per Windows user account).
 - History stores metadata only: time, app, verdict, action, nudge text, proof notes.
+- `focusgate.db` (SQLite) stores the context form, feedback lines, and per-app check
+  counts (app, verdict, confidence, source). Window titles and OCR text are not stored.
+  You can delete a single app, all habits, or all feedback on the Context page.
 
 ## Limits
 

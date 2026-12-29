@@ -38,7 +38,7 @@ class RulesPage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         content = QWidget()
-        content.setStyleSheet("background: transparent;")
+        content.setObjectName("scrollContent")
         root = QVBoxLayout(content)
         root.setContentsMargins(0, 0, 8, 8)
         root.setSpacing(14)
