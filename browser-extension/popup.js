@@ -1,4 +1,5 @@
 // FocusGate Bridge popup: connection check and a manual "send now" button.
+const api = globalThis.browser || globalThis.chrome;
 const statusBox = document.getElementById("status");
 
 async function checkBridge() {
@@ -22,7 +23,7 @@ async function checkBridge() {
 
 async function sendNow() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabs = await api.tabs.query({ active: true, currentWindow: true });
     const tab = tabs && tabs[0];
     if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) {
       statusBox.className = "";

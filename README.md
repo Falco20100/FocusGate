@@ -149,6 +149,13 @@ the AI prompt gets a line `Active browser page: ...`.
 
 Steps and notes are also in `browser-extension/README.md`.
 
+Firefox does not run the Chrome service-worker background. Build the Firefox package
+with `.venv\Scripts\python.exe scripts\build_extension.py`, then load
+`dist\extensions\browser-extension-firefox/manifest.json` (or the `.xpi`) from
+`about:debugging#/runtime/this-firefox` with **Load Temporary Add-on...**. Tested live
+in Firefox 162: blocked sites and cooling-off blocks show the block page in that tab
+only, and **Close this tab** closes only the blocked tab.
+
 ## Notes on tinyllm
 
 The PyPI release `tinyllm 0.1.1` does not run: it imports a `smartpy` package that is

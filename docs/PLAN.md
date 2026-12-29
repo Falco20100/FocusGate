@@ -613,3 +613,31 @@ All 12 ranked ideas of the second brainstorm, plus a harder quit.
 Tests: `tests/test_v130.py`. UI smoke on real Windows Qt: all six pages build, private
 lists save and reload, tab verdict blocks reddit.com, quit needs passphrase in a
 locked monitoring state and a wrong passphrase is refused.
+
+---
+
+## 20. Extension 1.1.2: Firefox support and live test
+
+Firefox (tested 162.0.2) refuses `background.service_worker` in MV3: the add-on
+only loads with `background.scripts`. `scripts/build_extension.py` now writes
+`dist/extensions/browser-extension-firefox/` and a `.xpi` with a Firefox manifest
+(gecko id `focusgate-bridge@focusgate.local`, `background.scripts`). The Chromium
+copy stays the same. Extension scripts use `globalThis.browser || globalThis.chrome`
+so the same code runs in both browsers. The block page "Close this tab" button now
+closes its tab through `tabs.getCurrent()` + `tabs.remove()`: Firefox ignores
+`window.close()` for tabs that a script did not open.
+
+Live test (real FocusGate 1.3.0 exe, real Firefox 162, extension loaded temporarily
+via Selenium; local test site on 127.0.0.1/127.0.0.2/localhost and an instant mock
+OpenAI-compatible endpoint on 127.0.0.1:8897):
+
+- study tab on 127.0.0.2 stays open and is not blocked;
+- blocked site (`blocked_sites: [localhost]`) -> tab becomes
+  `moz-extension://.../block.html?reason=localhost+is+on+your+blocked+sites&site=localhost`;
+- cooling-off: real monitor logs two strikes for `Cooling Test` on Firefox, writes a
+  `friction` event (`site:127.0.0.1`, 5 min), bridge answers `block` with `until_s`,
+  tab becomes the block page with "about 5 minutes left"; the study tab stays open;
+- the block page "Close this tab" button closes only that tab (3 tabs -> 2);
+- observed only: LiteLLM's LoggingWorker logs `Task was destroyed but it is pending!`
+  (asyncio ERROR) when FocusGate closes its per-check event loop. Old noise, not
+  from the extension.

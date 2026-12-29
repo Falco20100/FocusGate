@@ -2,6 +2,8 @@
 // The server listens on 127.0.0.1 only. Nothing is stored by the extension.
 // FocusGate answers with action "block" for blocked sites and cooling-off blocks:
 // the tab then shows a local FocusGate block page. Study tabs are not touched.
+// Works in Chrome/Edge (chrome API) and Firefox (browser API).
+const api = globalThis.browser || globalThis.chrome;
 const BRIDGE = "http://127.0.0.1:8765";
 const TAB_URL = BRIDGE + "/tab";
 let blocking = false;
@@ -12,12 +14,12 @@ function blockPageUrl(reason, site, untilS) {
   if (site) params.set("site", site);
   const minutes = untilS ? Math.max(1, Math.ceil(Number(untilS) / 60)) : 0;
   if (minutes) params.set("minutes", String(minutes));
-  return chrome.runtime.getURL("block.html") + "?" + params.toString();
+  return api.runtime.getURL("block.html") + "?" + params.toString();
 }
 
 async function reportActiveTab() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const tabs = await api.tabs.query({ active: true, lastFocusedWindow: true });
     const tab = tabs && tabs[0];
     if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
     const response = await fetch(TAB_URL, {
@@ -30,7 +32,7 @@ async function reportActiveTab() {
     if (verdict && verdict.action === "block" && !blocking) {
       blocking = true;
       try {
-        await chrome.tabs.update(tab.id, {
+        await api.tabs.update(tab.id, {
           url: blockPageUrl(verdict.reason, verdict.site, verdict.until_s),
         });
       } finally {
@@ -48,19 +50,19 @@ function scheduleReport() {
   timer = setTimeout(reportActiveTab, 250);
 }
 
-chrome.tabs.onActivated.addListener(scheduleReport);
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+api.tabs.onActivated.addListener(scheduleReport);
+api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (tab && tab.active && (changeInfo.url || changeInfo.title || changeInfo.status === "complete")) {
     scheduleReport();
   }
 });
-chrome.windows.onFocusChanged.addListener((windowId) => {
-  if (windowId !== chrome.windows.WINDOW_ID_NONE) scheduleReport();
+api.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== api.windows.WINDOW_ID_NONE) scheduleReport();
 });
-chrome.alarms.create("fg-report", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener((alarm) => {
+api.alarms.create("fg-report", { periodInMinutes: 0.5 });
+api.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "fg-report") reportActiveTab();
 });
-chrome.runtime.onStartup.addListener(reportActiveTab);
-chrome.runtime.onInstalled.addListener(reportActiveTab);
+api.runtime.onStartup.addListener(reportActiveTab);
+api.runtime.onInstalled.addListener(reportActiveTab);
 reportActiveTab();
