@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install tinyllm (pinned commit)
+        run: pip install "git+https://github.com/zozoheir/tinyllm.git@82d1973ee34bd614c0d71e874f83cc07bcbbc544" --no-deps
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Install FocusGate
+        run: pip install -e . --no-deps
+      - name: Run tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m pytest -q
+
+  build-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Install tinyllm (pinned commit)
+        run: pip install "git+https://github.com/zozoheir/tinyllm.git@82d1973ee34bd614c0d71e874f83cc07bcbbc544" --no-deps
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Install FocusGate
+        run: pip install -e . --no-deps
+      - name: Build app and installer
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FocusGate-Setup
+          path: dist/installer/FocusGate-Setup-*.exe
+          if-no-files-found: error
+
+  # Signing: releases are signed locally with signtool and a code-signing
+  # certificate (see README "Signed releases"). The certificate is never stored in
+  # this repository or in GitHub secrets for the public build job.

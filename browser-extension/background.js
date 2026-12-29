@@ -1,18 +1,42 @@
 // FocusGate Bridge: sends the active tab address and title to FocusGate on this PC.
 // The server listens on 127.0.0.1 only. Nothing is stored by the extension.
+// FocusGate answers with action "block" for blocked sites and cooling-off blocks:
+// the tab then shows a local FocusGate block page. Study tabs are not touched.
 const BRIDGE = "http://127.0.0.1:8765";
 const TAB_URL = BRIDGE + "/tab";
+let blocking = false;
+
+function blockPageUrl(reason, site, untilS) {
+  const params = new URLSearchParams();
+  params.set("reason", reason || "This site is blocked by FocusGate.");
+  if (site) params.set("site", site);
+  const minutes = untilS ? Math.max(1, Math.ceil(Number(untilS) / 60)) : 0;
+  if (minutes) params.set("minutes", String(minutes));
+  return chrome.runtime.getURL("block.html") + "?" + params.toString();
+}
 
 async function reportActiveTab() {
   try {
     const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     const tab = tabs && tabs[0];
     if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
-    await fetch(TAB_URL, {
+    const response = await fetch(TAB_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: tab.url, title: tab.title || "" }),
     });
+    if (!response.ok) return;
+    const verdict = await response.json();
+    if (verdict && verdict.action === "block" && !blocking) {
+      blocking = true;
+      try {
+        await chrome.tabs.update(tab.id, {
+          url: blockPageUrl(verdict.reason, verdict.site, verdict.until_s),
+        });
+      } finally {
+        blocking = false;
+      }
+    }
   } catch (error) {
     // FocusGate is not running, or the bridge is off in Privacy & System.
   }

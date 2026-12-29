@@ -13,9 +13,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, APP_USER_MODEL_ID, __version__, paths
+from .core import watchdog as watchdog_mod
 from .core.browser_bridge import BrowserBridge
 from .core.config import export_config, import_config, load_config, save_config
 from .core.db import ContextDB
@@ -23,9 +24,11 @@ from .core.history import History
 from .core.lock import hash_passphrase, verify_passphrase
 from .core.models import AppConfig, ProviderConfig, RulesConfig, SystemConfig
 from .core.monitor import MonitorEngine
+from .core.rules import NEVER_TOUCH, match_site
 from .core.secrets import SecretStore
 from .core.state import StudyState
-from .ui.dialogs import SetupWizard
+from .core.updates import compare_versions
+from .ui.dialogs import SetupWizard, ask_passphrase
 from .ui.icons import app_icon
 from .ui.main_window import MainWindow
 from .ui.overlay import NudgeOverlay
@@ -47,6 +50,7 @@ class Controller(QObject):
     settings_imported = Signal()
     action_prompt = Signal(dict)
     presets_changed = Signal()
+    update_result = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -75,8 +79,11 @@ class Controller(QObject):
         if self.lock_enabled() and not self.state.data.clean_shutdown:
             self.history.add("bypass", action="unclean_exit", reason="FocusGate was closed while monitoring")
         self.state.mark_running()
+        self.bridge.tab_verdict_fn = self._tab_verdict
         if self.config.system.browser_bridge_enabled:
             self.bridge.start()
+        if self.lock_enabled() and self.config.system.watchdog_enabled:
+            watchdog_mod.spawn()
 
     # ------------------------------------------------------------------ lifecycle
     def start_monitoring(self) -> None:
@@ -109,6 +116,22 @@ class Controller(QObject):
             "report": self.bridge.latest(max_age_s=60.0),
         }
 
+    def _tab_verdict(self, url: str, title: str = "") -> dict:
+        """Answer the extension: should this tab be blocked, and why?"""
+        rules = self.config.rules
+        if match_site(rules.private_sites, url) or match_site(rules.allowed_sites, url):
+            return {"action": "allow"}
+        hit = match_site(rules.blocked_sites, url)
+        if hit:
+            return {"action": "block", "reason": f"{hit} is on your blocked sites", "site": hit}
+        block = self._engine.site_block(url)
+        if block:
+            return {
+                "action": "block", "reason": "Cooling-off block is active. Come back to your task.",
+                "site": block.get("site", ""), "until_s": block.get("until_s"),
+            }
+        return {"action": "allow"}
+
     def set_browser_bridge(self, enabled: bool) -> None:
         system = self.config.system.model_copy(update={"browser_bridge_enabled": bool(enabled)})
         self.config = self.config.model_copy(update={"system": system})
@@ -134,7 +157,9 @@ class Controller(QObject):
         system = self.config.system.model_copy(update={"lock_enabled": True, "lock_hash": digest})
         self.config = self.config.model_copy(update={"system": system})
         save_config(self.config)
-        return True, "Commitment lock is on. Pause and break unlock now ask for your passphrase."
+        if self.config.system.watchdog_enabled:
+            watchdog_mod.spawn()
+        return True, "Commitment lock is on. Pause, break unlock and quit now ask for your passphrase."
 
     def disable_lock(self, passphrase: str) -> tuple[bool, str]:
         if not self.lock_enabled():
@@ -153,6 +178,35 @@ class Controller(QObject):
         if not self.verify_lock(passphrase):
             raise ValueError("The passphrase is wrong.")
         self.history.add("bypass", action=action, reason="Passphrase used")
+
+    def quit_needs_passphrase(self) -> bool:
+        """True when a locked session is running and quit protection is on."""
+        if not self.lock_enabled() or not self.config.system.quit_protection:
+            return False
+        try:
+            return self.snapshot().get("state") in ("monitoring", "studying")
+        except Exception:
+            return False
+
+    def approve_quit(self, passphrase: str = "") -> tuple[bool, str]:
+        """Check the passphrase before a quit during a locked session."""
+        if not self.quit_needs_passphrase():
+            return True, ""
+        if not self.verify_lock(passphrase):
+            self.history.add("bypass", action="quit_attempt", reason="Wrong or empty passphrase")
+            return False, "The passphrase is wrong. FocusGate stays on."
+        self.history.add("bypass", action="quit", reason="Passphrase used to quit while locked")
+        return True, "Quit approved."
+
+    def set_system_flag(self, field: str, enabled: bool) -> tuple[bool, str]:
+        if field not in ("quit_protection", "watchdog_enabled"):
+            return False, "Unknown system setting."
+        system = SystemConfig(**{**self.config.system.model_dump(), field: bool(enabled)})
+        self.config = self.config.model_copy(update={"system": system})
+        save_config(self.config)
+        if field == "watchdog_enabled" and enabled and self.lock_enabled():
+            watchdog_mod.spawn()
+        return True, "Saved."
 
     def data_dir(self) -> Path:
         return paths.app_data_dir()
@@ -229,7 +283,7 @@ class Controller(QObject):
         self.db.clear_learning()
 
     # ------------------------------------------------------------------ settings
-    def save_provider(self, provider: ProviderConfig, key_text: str) -> tuple[bool, str]:
+    def save_provider(self, provider: ProviderConfig, key_text: str, fallback_key_text: str = "") -> tuple[bool, str]:
         try:
             self.config = self.config.model_copy(update={"provider": provider})
             save_config(self.config)
@@ -242,10 +296,20 @@ class Controller(QObject):
             except Exception as exc:
                 return False, f"Settings saved, but the API key could not be stored: {exc}"
             return True, "Provider settings saved. The API key is stored encrypted for this Windows user."
+        fb_text = (fallback_key_text or "").strip()
+        if fb_text:
+            try:
+                self.secrets.set_fallback_key(fb_text)
+            except Exception as exc:
+                return False, f"Settings saved, but the second-opinion API key could not be stored: {exc}"
+            return True, "Provider settings saved. Both API keys are stored encrypted for this Windows user."
         return True, "Provider settings saved."
 
     def clear_api_key(self) -> None:
         self.secrets.clear()
+
+    def clear_fallback_key(self) -> None:
+        self.secrets.set_fallback_key("")
 
     def save_rules(self, rules: RulesConfig, task_description: str) -> tuple[bool, str]:
         try:
@@ -259,11 +323,80 @@ class Controller(QObject):
         return True, "Rules saved and active now."
 
     def set_start_with_windows(self, enabled: bool) -> None:
-        self.config = self.config.model_copy(
-            update={"system": SystemConfig(start_with_windows=enabled)}
-        )
+        system = SystemConfig(**{**self.config.system.model_dump(), "start_with_windows": bool(enabled)})
+        self.config = self.config.model_copy(update={"system": system})
         save_config(self.config)
         set_start_with_windows(enabled)
+
+    def update_rule_fields(self, **fields) -> tuple[bool, str]:
+        """Change some rule fields (e.g. private lists) with full validation."""
+        try:
+            rules = RulesConfig(**{**self.config.rules.model_dump(), **fields})
+            self.config = self.config.model_copy(update={"rules": rules})
+            save_config(self.config)
+        except Exception as exc:
+            text = str(exc)
+            lines = [ln.strip() for ln in text.splitlines() if "Value error" in ln or "validation error" in ln.lower()]
+            return False, (" ".join(lines).replace("Value error, ", "")[:400] if lines else text[:400])
+        self._engine.request_check_soon()
+        return True, "Saved."
+
+    def start_study_session(self, preset_id: int | None = None) -> tuple[bool, str]:
+        """One click: apply the preset, close known distractions, start checking."""
+        if preset_id is not None:
+            self.apply_preset(int(preset_id))
+        closed = 0
+        try:
+            import psutil
+
+            rules = self.config.rules
+            wanted = {
+                e.strip().lower() for e in rules.blocked
+                if e.strip().lower().endswith(".exe") and e.strip().lower() not in NEVER_TOUCH
+            }
+            if wanted:
+                for proc in psutil.process_iter(["name"]):
+                    try:
+                        if (proc.info.get("name") or "").lower() in wanted:
+                            proc.terminate()
+                            closed += 1
+                    except Exception:
+                        continue
+        except Exception:
+            log.exception("Could not close blocked apps for the study session")
+        self.start_monitoring()
+        self._engine.request_check_soon()
+        if closed:
+            return True, f"Study session started. Closed {closed} blocked app(s)."
+        return True, "Study session started. Stay on task."
+
+    def check_updates_async(self) -> None:
+        def worker() -> None:
+            import urllib.request
+
+            try:
+                request = urllib.request.Request(
+                    "https://api.github.com/repos/Falco20100/FocusGate/releases/latest",
+                    headers={"User-Agent": f"FocusGate/{__version__}", "Accept": "application/vnd.github+json"},
+                )
+                with urllib.request.urlopen(request, timeout=8) as response:
+                    data = json.loads(response.read().decode("utf-8"))
+                latest = str(data.get("tag_name") or "").strip()
+                if not latest:
+                    self.update_result.emit("No release found on GitHub yet.")
+                    return
+                newer, message = compare_versions(__version__, latest)
+                url = str(data.get("html_url") or "")
+                if newer and url:
+                    message += f" Download: {url}"
+                self.update_result.emit(message)
+            except Exception as exc:
+                self.update_result.emit(
+                    f"Could not check for updates ({type(exc).__name__}). "
+                    "The GitHub repository may be private, or you are offline."
+                )
+
+        threading.Thread(target=worker, name="FocusGateUpdate", daemon=True).start()
 
     def finish_onboarding(self) -> None:
         self.config = self.config.model_copy(update={"onboarding_done": True})
@@ -427,6 +560,11 @@ class TrayController(QObject):
         self.resume_action.setEnabled(state == "paused")
         self.lock_action.setEnabled(state == "unlocked")
         self.open_action.setText("Open FocusGate")
+        try:
+            locked_quit = self.ctrl.quit_needs_passphrase()
+        except Exception:
+            locked_quit = False
+        self.quit_action.setText("Quit FocusGate (locked, passphrase)" if locked_quit else "Quit FocusGate")
 
     def notify(self, title: str, body: str) -> None:
         try:
@@ -545,10 +683,17 @@ class FocusGateApplication:
 
     def quit(self) -> None:
         try:
-            if self.ctrl.lock_enabled() and self.ctrl.snapshot().get("state") in ("monitoring", "studying"):
-                self.ctrl.history.add("bypass", action="quit", reason="Quit while the lock was on")
+            if self.ctrl.quit_needs_passphrase():
+                typed = ask_passphrase(self.window, "FocusGate is locked")
+                if typed is None:
+                    return
+                ok, message = self.ctrl.approve_quit(typed)
+                if not ok:
+                    QMessageBox.warning(self.window, "FocusGate stays on", message)
+                    return
         except Exception:
-            pass
+            log.exception("Quit check failed")
+            return
         self.ctrl.shutdown()
         self.tray.tray.hide()
         self.overlay.hide()

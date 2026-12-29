@@ -5,9 +5,11 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QScrollArea,
     QTableWidget,
     QTableWidgetItem,
@@ -118,6 +120,28 @@ class ReviewPage(QWidget):
         chart_card.body.addWidget(self.bars)
         root.addWidget(chart_card)
 
+        # ---------------------------------------------------------- AI trust
+        trust_card = Card(
+            "AI trust",
+            "How often you corrected FocusGate with 'That was on-task' compared with distraction verdicts in the last 30 days. "
+            "When an app gets many overrides, the trust guard asks the AI to be very sure (0.90) before closing it.",
+        )
+        trust_row = QHBoxLayout()
+        self.trust_label = QLabel("")
+        self.trust_label.setWordWrap(True)
+        self.trust_label.setStyleSheet("font-weight: 600; color: #374151;")
+        trust_row.addWidget(self.trust_label, 1)
+        export_btn = QPushButton("Export checks as CSV...")
+        export_btn.clicked.connect(self._export_csv)
+        trust_row.addWidget(export_btn)
+        trust_card.body.addLayout(trust_row)
+        self.trust_table = self._table(["App", "Distraction verdicts", "On-task overrides", "Override rate"])
+        trust_card.body.addWidget(self.trust_table)
+        self.trust_empty = QLabel("No on-task overrides yet. Use 'That was on-task' to correct FocusGate and train the trust guard.")
+        self.trust_empty.setObjectName("hint")
+        trust_card.body.addWidget(self.trust_empty)
+        root.addWidget(trust_card)
+
         # ---------------------------------------------------------- tables
         tables = QHBoxLayout()
         tables.setSpacing(14)
@@ -174,12 +198,25 @@ class ReviewPage(QWidget):
         table.setMinimumHeight(150)
         return table
 
+    def _export_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export checks as CSV", "focusgate-checks.csv", "CSV files (*.csv)")
+        if not path:
+            return
+        try:
+            count = self.ctrl.db.export_checks_csv(path)
+            self.trust_label.setText(f"Exported {count} checks to {path}")
+        except Exception as exc:
+            self.trust_label.setText(f"Export failed: {exc}")
+
     def refresh(self) -> None:
         try:
             data = self.ctrl.db.review(days=7)
+            trust = self.ctrl.db.trust_stats(days=30)
         except Exception:
             return
         signature = (
+            trust["checks"], trust["overrides"], trust["distracted"],
+            tuple((a["app"], a["distracted"], a["overrides"]) for a in trust["apps"]),
             data["today_focus_seconds"], data["week_focus_seconds"], data["week_checks"],
             tuple((d["date"], d["focus_seconds"], d["checks"], d["score"]) for d in data["days"]),
             tuple((d["app"], d["count"]) for d in data["top_distractions"]),
@@ -200,6 +237,28 @@ class ReviewPage(QWidget):
         )
 
         self.bars.set_days(data["days"])
+
+        rate = trust.get("override_rate")
+        if rate is None:
+            self.trust_label.setText(
+                f"{trust['overrides']} on-task overrides and {trust['distracted']} distraction verdicts in 30 days. Not enough data for a rate yet."
+            )
+        else:
+            self.trust_label.setText(
+                f"{trust['overrides']} on-task overrides, {trust['distracted']} distraction verdicts, "
+                f"{trust['distraction_feedback']} distraction corrections in 30 days. "
+                f"Override rate: {rate}% of disputed and distracting checks."
+            )
+        trust_apps = trust["apps"]
+        self.trust_table.setRowCount(len(trust_apps))
+        for row, item in enumerate(trust_apps):
+            self.trust_table.setItem(row, 0, QTableWidgetItem(item["app"]))
+            for col, value in ((1, item["distracted"]), (2, item["overrides"]), (3, f"{item['rate']}%")):
+                cell = QTableWidgetItem(str(value))
+                cell.setTextAlignment(Qt.AlignCenter)
+                self.trust_table.setItem(row, col, cell)
+            self.trust_table.setRowHeight(row, 30)
+        self.trust_empty.setVisible(not trust_apps)
 
         top = data["top_distractions"]
         self.dist_table.setRowCount(len(top))

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.models import PRESETS, ProviderConfig
-from ..widgets import Card, PageHeader, form_row
+from ..widgets import Card, PageHeader, Toggle, form_row
 
 
 class ProviderPage(QWidget):
@@ -127,6 +127,45 @@ class ProviderPage(QWidget):
         form.addWidget(self.result_label)
 
         root.addWidget(card)
+
+        # ---------------------------------------------------------- second opinion
+        fb_card = Card(
+            "Second opinion (optional)",
+            "When the first model is not sure (sure: false), FocusGate asks this model once. "
+            "If the second model is sure, its verdict is used. Otherwise the check stays unknown: nothing closes.",
+        )
+        fb_form = fb_card.body
+        self.fb_enabled = Toggle(False)
+        fb_form.addWidget(form_row("Use a second-opinion model", self.fb_enabled))
+        self.fb_preset = QComboBox()
+        for key, preset in PRESETS.items():
+            self.fb_preset.addItem(preset.label, key)
+        self.fb_preset.currentIndexChanged.connect(self._fb_preset_changed)
+        fb_form.addWidget(form_row("Second-opinion provider", self.fb_preset))
+        self.fb_base_url = QLineEdit()
+        fb_form.addWidget(form_row("Second-opinion base URL", self.fb_base_url, "Leave empty to use the provider default."))
+        self.fb_model = QLineEdit()
+        fb_form.addWidget(form_row(
+            "Second-opinion model", self.fb_model,
+            "Examples: qwen-plus for DashScope, gpt-4o-mini, or a local vision model.",
+        ))
+        fb_key_row = QHBoxLayout()
+        fb_key_row.setSpacing(6)
+        self.fb_key = QLineEdit()
+        self.fb_key.setEchoMode(QLineEdit.Password)
+        fb_key_row.addWidget(self.fb_key, 1)
+        self.fb_clear_key = QPushButton("Remove saved key")
+        self.fb_clear_key.clicked.connect(self._clear_fb_key)
+        fb_key_row.addWidget(self.fb_clear_key)
+        fb_key_w = QWidget()
+        fb_key_w.setLayout(fb_key_row)
+        fb_key_row.setContentsMargins(0, 0, 0, 0)
+        fb_form.addWidget(form_row("Second-opinion API key", fb_key_w, ""))
+        self.fb_key_status = QLabel("")
+        self.fb_key_status.setObjectName("hint")
+        self.fb_key_status.setWordWrap(True)
+        fb_form.addWidget(self.fb_key_status)
+        root.addWidget(fb_card)
         root.addStretch(1)
 
         self.ctrl.test_finished.connect(self._on_test_ok)
@@ -150,7 +189,30 @@ class ProviderPage(QWidget):
             self.mode_combo.setCurrentIndex(mi)
         self.timeout.setValue(p.timeout_s)
         self.api_key.clear()
+        self.fb_enabled.setChecked(bool(p.fallback_enabled))
+        fb_idx = self.fb_preset.findData(p.fallback_preset)
+        if fb_idx >= 0:
+            self.fb_preset.setCurrentIndex(fb_idx)
+        self.fb_base_url.setText(p.fallback_base_url)
+        self.fb_model.setText(p.fallback_model)
+        self.fb_key.clear()
         self._update_key_status()
+
+    def _fb_preset_changed(self, _index: int) -> None:
+        key = self.fb_preset.currentData()
+        preset = PRESETS.get(key)
+        if preset is not None:
+            self.fb_base_url.setPlaceholderText(preset.base_url or "Provider default endpoint")
+            self.fb_model.setPlaceholderText(preset.model_placeholder)
+            if not self.fb_model.text().strip() or self.fb_model.text().strip() in [p.model_placeholder for p in PRESETS.values()]:
+                self.fb_model.setText(preset.model_placeholder)
+        self._update_key_status()
+
+    def _clear_fb_key(self) -> None:
+        self.ctrl.clear_fallback_key()
+        self.fb_key.clear()
+        self._update_key_status()
+        self._show_result("Second-opinion API key removed.", ok=True)
 
     def _apply_preset_ui(self, key: str, fill_url: bool = True) -> None:
         preset = PRESETS[key]
@@ -189,6 +251,12 @@ class ProviderPage(QWidget):
                 else "No key saved. This provider does not need one unless you set one."
             )
             self.clear_key_btn.setEnabled(False)
+        fb_saved = self.ctrl.secrets.has_fallback_key()
+        self.fb_key_status.setText(
+            "A second-opinion key is saved and encrypted. Leave the field empty to keep it."
+            if fb_saved else "No second-opinion key saved yet."
+        )
+        self.fb_clear_key.setEnabled(fb_saved)
 
     def _toggle_key_visible(self, shown: bool) -> None:
         self.api_key.setEchoMode(QLineEdit.Normal if shown else QLineEdit.Password)
@@ -209,6 +277,10 @@ class ProviderPage(QWidget):
                 model=self.model.text().strip(),
                 input_mode=self.mode_combo.currentData(),
                 timeout_s=int(self.timeout.value()),
+                fallback_enabled=bool(self.fb_enabled.isChecked()),
+                fallback_preset=self.fb_preset.currentData(),
+                fallback_base_url=self.fb_base_url.text().strip(),
+                fallback_model=self.fb_model.text().strip(),
             )
         except Exception as exc:
             self._show_result(str(exc), ok=False)
@@ -276,8 +348,9 @@ class ProviderPage(QWidget):
             self._show_result("Enter a model name first.", ok=False)
             return
         key = self.api_key.text()
-        ok, message = self.ctrl.save_provider(provider, key)
+        ok, message = self.ctrl.save_provider(provider, key, self.fb_key.text())
         self.api_key.clear()
+        self.fb_key.clear()
         self.show_key_btn.setChecked(False)
         self._update_key_status()
         self._show_result(message, ok=ok)

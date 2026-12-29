@@ -33,6 +33,9 @@ ACTION_LABELS = {
     "failed": "Failed",
     "none": "None",
     "cooldown": "Cooldown",
+    "nudge_only": "Nudge only",
+    "tab_block": "Tab blocked",
+    "warning": "Warning",
 }
 
 STATE_DESCRIPTIONS = {
@@ -50,6 +53,8 @@ class DashboardPage(QWidget):
         self.setObjectName("page")
         self._last_history_refresh = 0.0
         self._preset_sig: tuple | None = None
+        self._streak_ts = 0.0
+        self._streak_data: dict | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 22, 28, 22)
@@ -92,6 +97,10 @@ class DashboardPage(QWidget):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
+        self.start_btn = QPushButton("Start studying")
+        self.start_btn.setObjectName("primary")
+        self.start_btn.clicked.connect(self._start_study)
+        buttons.addWidget(self.start_btn)
         self.finish_btn = QPushButton("I finished my task")
         self.finish_btn.setObjectName("primary")
         self.finish_btn.clicked.connect(self._finish)
@@ -166,6 +175,14 @@ class DashboardPage(QWidget):
             "color: #4338CA; font-weight: 700; font-size: 14px;"
         )
         pr.addWidget(self.reward_label)
+        self.streak_label = QLabel("")
+        self.streak_label.setStyleSheet("color: #374151; font-weight: 600;")
+        self.streak_label.setWordWrap(True)
+        pr.addWidget(self.streak_label)
+        self.week_goal_label = QLabel("")
+        self.week_goal_label.setObjectName("muted")
+        self.week_goal_label.setWordWrap(True)
+        pr.addWidget(self.week_goal_label)
         pr.addStretch(1)
         top.addWidget(self.progress_card, 2)
         root.addLayout(top)
@@ -247,6 +264,12 @@ class DashboardPage(QWidget):
 
     def _lock_now(self) -> None:
         self.ctrl.lock_now()
+        self.refresh()
+
+    def _start_study(self) -> None:
+        preset_id = self.preset_combo.currentData()
+        ok, message = self.ctrl.start_study_session(int(preset_id) if preset_id is not None else None)
+        self._show_quick(message, ok)
         self.refresh()
 
     def _set_task(self) -> None:
@@ -343,6 +366,7 @@ class DashboardPage(QWidget):
         self.progress_bar.setValue(pct)
         self.progress_percent.setText(f"{pct}% complete")
         self.today_label.setText(f"Verified on-task time today: {fmt_duration(snap['today_verified_seconds'])}")
+        self._refresh_streaks(snap)
         if state == "unlocked":
             reason = "Goal reached" if snap.get("unlock_reason") == "goal" else "Proof accepted"
             self.reward_label.setText(f"{reason} - break ends in {fmt_mmss(snap['unlock_remaining_s'])}")
@@ -371,6 +395,34 @@ class DashboardPage(QWidget):
         if force_history or time.time() - self._last_history_refresh > 2.0:
             self._refresh_history()
             self._last_history_refresh = time.time()
+
+    def _refresh_streaks(self, snap: dict) -> None:
+        now = time.time()
+        if self._streak_data is None or now - self._streak_ts > 15.0:
+            rules = self.ctrl.config.rules
+            try:
+                self._streak_data = self.ctrl.db.streaks(rules.goal_minutes, rules.weekly_goal_minutes)
+            except Exception:
+                self._streak_data = None
+            self._streak_ts = now
+        data = self._streak_data
+        if not data:
+            self.streak_label.setText("")
+            self.week_goal_label.setText("")
+            return
+        current = data["current_streak"]
+        day_word = "day" if current == 1 else "days"
+        extra = ""
+        if snap.get("exam_mode"):
+            extra = "  Exam mode is on."
+        self.streak_label.setText(f"Goal streak: {current} {day_word}  (best: {data['best_streak']}){extra}")
+        goal_s = data.get("weekly_goal_seconds") or 0
+        if goal_s > 0:
+            self.week_goal_label.setText(
+                f"This week: {fmt_duration(data['week_focus_seconds'])} of {int(goal_s // 60)} min weekly goal"
+            )
+        else:
+            self.week_goal_label.setText("")
 
     def _refresh_presets(self) -> None:
         presets = self.ctrl.list_presets()

@@ -159,6 +159,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if "--diagnose" in args:
         return diagnose()
+    if "--watchdog" in args:
+        idx = args.index("--watchdog")
+        try:
+            parent_pid = int(args[idx + 1]) if idx + 1 < len(args) else 0
+        except ValueError:
+            parent_pid = 0
+        if parent_pid <= 0:
+            return 2
+        setup_logging()
+        from .core.watchdog import watchdog_main
+
+        return watchdog_main(parent_pid)
 
     from . import paths
 

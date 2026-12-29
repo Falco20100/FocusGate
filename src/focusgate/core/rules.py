@@ -67,6 +67,47 @@ def match_keyword(entries: list[str], title: str) -> str | None:
     return None
 
 
+def site_host(url: str) -> str:
+    """Lower-case host of a URL ('https://www.Reddit.com/r/x' -> 'www.reddit.com')."""
+    from urllib.parse import urlsplit
+
+    text = (url or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        return (urlsplit(text).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def match_site(entries: list[str], site: str) -> str | None:
+    """Match a site rule against a URL.
+
+    A bare domain like 'reddit.com' matches that domain and its subdomains.
+    A rule with a path or '?' matches any URL that contains it, e.g. 'youtube.com/@course'.
+    """
+    text = (site or "").strip().lower()
+    if not text:
+        return None
+    host = site_host(text)
+    for entry in entries:
+        rule = (entry or "").strip().lower()
+        if not rule or is_exe_entry(rule):
+            continue
+        if "://" in rule:
+            rule = rule.split("://", 1)[1]
+        if "/" in rule or "?" in rule:
+            if rule in text or ("://" not in text and rule in "http://" + text):
+                return entry
+            continue
+        bare = rule[4:] if rule.startswith("www.") else rule
+        if host == bare or host.endswith("." + bare) or host == rule:
+            return entry
+    return None
+
+
 def classify_by_rules(
     exe: str,
     title: str,
@@ -78,6 +119,10 @@ def classify_by_rules(
     fallback_keywords: list[str] | None = None,
     learned: dict[str, str] | None = None,
     site: str = "",
+    blocked_sites: list[str] | None = None,
+    allowed_sites: list[str] | None = None,
+    private_apps: list[str] | None = None,
+    private_sites: list[str] | None = None,
 ) -> dict | None:
     """Apply the fast rules.
 
@@ -98,17 +143,41 @@ def classify_by_rules(
             "on_task": True, "confidence": 1.0, "category": "neutral",
             "evidence": "Windows system window", "source": "rules", "matched": exe,
         }
+    hit = match_exe(private_apps or [], exe)
+    if hit:
+        return {
+            "on_task": True, "confidence": 0.0, "category": "neutral",
+            "evidence": f"{hit} is private: no screenshot, no AI check", "source": "private", "matched": hit,
+        }
+    hit = match_site(private_sites or [], site)
+    if hit:
+        return {
+            "on_task": True, "confidence": 0.0, "category": "neutral",
+            "evidence": f"{hit} is private: no screenshot, no AI check", "source": "private", "matched": hit,
+        }
     hit = match_exe(allowed_apps, exe)
     if hit:
         return {
             "on_task": True, "confidence": 1.0, "category": "study",
             "evidence": f"{hit} is on your allowed list", "source": "rules", "matched": hit,
         }
+    hit = match_site(allowed_sites or [], site)
+    if hit:
+        return {
+            "on_task": True, "confidence": 1.0, "category": "study",
+            "evidence": f"{hit} is on your allowed sites", "source": "rules", "matched": hit,
+        }
     hit = match_exe(blocked, exe)
     if hit:
         return {
             "on_task": False, "confidence": 1.0, "category": "distraction",
             "evidence": f"{hit} is on your blocked list", "source": "rules", "matched": hit,
+        }
+    hit = match_site(blocked_sites or [], site)
+    if hit:
+        return {
+            "on_task": False, "confidence": 1.0, "category": "distraction",
+            "evidence": f"{hit} is on your blocked sites", "source": "rules", "matched": hit,
         }
     rule = (learned or {}).get(exe_l)
     if rule == "on_task":

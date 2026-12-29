@@ -129,13 +129,31 @@ class ProviderConfig(BaseModel):
     model: str = "llama3.2"
     input_mode: InputMode = "auto"
     timeout_s: int = 30
+    # Optional second-opinion model, asked only when the first model is not sure.
+    fallback_enabled: bool = False
+    fallback_preset: str = "dashscope"
+    fallback_base_url: str = ""
+    fallback_model: str = ""
 
-    @field_validator("preset")
+    @field_validator("preset", "fallback_preset")
     @classmethod
     def _known_preset(cls, value: str) -> str:
         if value not in PRESETS:
             raise ValueError(f"Unknown provider preset: {value}")
         return value
+
+    def fallback_provider(self) -> "ProviderConfig | None":
+        """Provider to ask when the first model says it is not sure."""
+        if not self.fallback_enabled or not (self.fallback_model or "").strip():
+            return None
+        preset = PRESETS[self.fallback_preset]
+        return ProviderConfig(
+            preset=self.fallback_preset,
+            base_url=(self.fallback_base_url or "").strip() or preset.base_url,
+            model=self.fallback_model.strip(),
+            input_mode="auto",
+            timeout_s=self.timeout_s,
+        )
 
     @field_validator("timeout_s")
     @classmethod
@@ -163,6 +181,91 @@ class RulesConfig(BaseModel):
     schedule_enabled: bool = False
     schedule_start: str = "08:00"
     schedule_end: str = "22:00"
+    schedule_days: str = ""  # "mon-fri" or "mon,tue"; empty = every day
+    schedule_blocks: str = ""  # "16:00-19:00, 20:00-22:00"; empty = start-end
+    exam_mode_until: str = ""  # YYYY-MM-DD; stricter and faster checks until this date
+    # Site rules (domains or URL parts), used by the extension and the monitor.
+    blocked_sites: list[str] = Field(default_factory=list)
+    allowed_sites: list[str] = Field(default_factory=list)
+    # Private apps and sites: never screenshotted and never sent to the AI.
+    private_apps: list[str] = Field(default_factory=list)
+    private_sites: list[str] = Field(default_factory=list)
+    # Adaptive timing: longer gaps on a long on-task streak, shorter after a nudge.
+    adaptive_timing: bool = True
+    # Friction ladder: nudge first, close second, then a cooling-off block.
+    friction_enabled: bool = False
+    friction_nudge_first: bool = True
+    friction_strikes: int = 3
+    friction_cooldown_min: int = 10
+    friction_window_min: int = 60
+    # Trust guard: many past on-task overrides make the AI stricter for that app.
+    trust_enabled: bool = True
+    nudge_language: str = "English"
+    weekly_goal_minutes: int = 0
+
+    @field_validator("friction_strikes")
+    @classmethod
+    def _friction_strikes(cls, value: int) -> int:
+        if value < 2 or value > 10:
+            raise ValueError("Friction cooling-off strike must be between 2 and 10.")
+        return value
+
+    @field_validator("friction_cooldown_min")
+    @classmethod
+    def _friction_cooldown(cls, value: int) -> int:
+        if value < 1 or value > 120:
+            raise ValueError("Cooling-off block must be between 1 and 120 minutes.")
+        return value
+
+    @field_validator("friction_window_min")
+    @classmethod
+    def _friction_window(cls, value: int) -> int:
+        if value < 5 or value > 480:
+            raise ValueError("Friction window must be between 5 and 480 minutes.")
+        return value
+
+    @field_validator("weekly_goal_minutes")
+    @classmethod
+    def _weekly_goal(cls, value: int) -> int:
+        if value < 0 or value > 3360:
+            raise ValueError("Weekly goal must be between 0 and 3360 minutes.")
+        return value
+
+    @field_validator("nudge_language")
+    @classmethod
+    def _language(cls, value: str) -> str:
+        cleaned = " ".join(str(value or "").split())[:40]
+        return cleaned or "English"
+
+    @field_validator("schedule_days")
+    @classmethod
+    def _days(cls, value: str) -> str:
+        from .scheduler import format_days, parse_days
+
+        return format_days(parse_days(value))
+
+    @field_validator("schedule_blocks")
+    @classmethod
+    def _blocks(cls, value: str) -> str:
+        from .scheduler import parse_blocks
+
+        blocks = parse_blocks(value)
+        return ", ".join(
+            f"{a // 60:02d}:{a % 60:02d}-{b // 60:02d}:{b % 60:02d}" for a, b in blocks
+        )
+
+    @field_validator("exam_mode_until")
+    @classmethod
+    def _exam_date(cls, value: str) -> str:
+        from datetime import date as _date
+
+        cleaned = str(value or "").strip()
+        if not cleaned:
+            return ""
+        try:
+            return _date.fromisoformat(cleaned).isoformat()
+        except ValueError as exc:
+            raise ValueError("Exam mode date must look like YYYY-MM-DD, for example 2026-06-30.") from exc
 
     @field_validator("interval_min_s", "interval_max_s")
     @classmethod
@@ -231,7 +334,10 @@ class RulesConfig(BaseModel):
         minutes = _parse_hhmm(value)
         return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
-    @field_validator("blocked", "allowed_apps", "custom_nudges", "fallback_keywords")
+    @field_validator(
+        "blocked", "allowed_apps", "custom_nudges", "fallback_keywords",
+        "blocked_sites", "allowed_sites", "private_apps", "private_sites",
+    )
     @classmethod
     def _clean_list(cls, value: list[str]) -> list[str]:
         seen: set[str] = set()
@@ -250,6 +356,8 @@ class SystemConfig(BaseModel):
     browser_bridge_port: int = 8765
     lock_enabled: bool = False
     lock_hash: str = ""
+    quit_protection: bool = True  # ask for the passphrase to quit during a locked session
+    watchdog_enabled: bool = True  # restart FocusGate if it is stopped while locked
 
     @field_validator("browser_bridge_port")
     @classmethod
@@ -274,7 +382,7 @@ class Classification(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     category: Category
     evidence: str
-    source: Literal["vision", "title", "ocr", "rules", "fallback"] = "vision"
+    source: Literal["vision", "title", "ocr", "rules", "fallback", "private"] = "vision"
     observed: str = ""
     sure: bool = True
 

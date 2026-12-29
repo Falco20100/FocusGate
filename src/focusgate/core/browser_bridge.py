@@ -26,6 +26,8 @@ class BrowserBridge:
         self._latest: dict | None = None
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        # Optional callback: (url, title) -> {"action": "allow" | "block", "reason": str}
+        self.tab_verdict_fn = None
 
     # ------------------------------------------------------------------ server
     @property
@@ -90,7 +92,22 @@ class BrowserBridge:
                     self._send(400, {"ok": False, "error": "missing url"})
                     return
                 bridge.store(url, title)
-                self._send(200, {"ok": True})
+                reply: dict = {"ok": True, "action": "allow"}
+                fn = bridge.tab_verdict_fn
+                if fn is not None:
+                    try:
+                        verdict = fn(url, title) or {}
+                        action = str(verdict.get("action", "allow"))
+                        reply["action"] = "block" if action == "block" else "allow"
+                        if verdict.get("reason"):
+                            reply["reason"] = str(verdict["reason"])[:200]
+                        if verdict.get("site"):
+                            reply["site"] = str(verdict["site"])[:120]
+                        if verdict.get("until_s") is not None:
+                            reply["until_s"] = float(verdict["until_s"])
+                    except Exception:
+                        log.exception("Tab verdict failed")
+                self._send(200, reply)
 
         try:
             server = ThreadingHTTPServer((self.host, self.port), Handler)

@@ -564,3 +564,52 @@ safety gate uses the self-check where it helps: fewer wrong closes.
 Checked: unit tests for parsing, defaults, unsure and sure flows; live Ollama
 llama3.2:1b title mode returned observed+sure for two titles (Steam sale: sure false
 -> unknown, no close; calculus lecture on YouTube: study, sure true).
+
+---
+
+## 19. v1.3.0: second wave of follow-up ideas
+
+All 12 ranked ideas of the second brainstorm, plus a harder quit.
+
+1. **Tab-level blocking**: the extension now reads the bridge answer. `POST /tab`
+   returns `{"action": "block", "reason", "site", "until_s"}` for blocked sites and
+   cooling-off blocks. `background.js` then shows `block.html` in that tab only, so
+   study tabs stay open. Site rules: `blocked_sites`, `allowed_sites` (bare domain or
+   a URL part with `/` or `?`). `rules.match_site`.
+2. **Private windows guard**: `private_apps`, `private_sites`. The monitor resolves
+   them before the AI, takes no screenshot, sends nothing, gives no credit
+   (source `private`). List editors are on Privacy & System and Rules & Intervals.
+3. **Trust score**: `ContextDB.trust_stats`, `app_override_stats`. Review page shows
+   override rate and a per-app table. Trust guard: 2+ on-task overrides and 25%+
+   override share make the AI need `sure` and confidence 0.90 for that app; otherwise
+   the check becomes unknown (source `trust`).
+4. **Second opinion**: `ProviderConfig.fallback_*`, stored key `fallback_api_key`
+   (DPAPI). `AIEngine.classify` asks the fallback model once when the first says
+   `sure: false`; its verdict is used only if it is sure. Provider page has the card.
+5. **Friction ladder** (opt-in, `friction_enabled`): strike 1 = nudge only, 2 = close,
+   `friction_strikes` = cooling-off `friction_cooldown_min` (closed at once on every
+   open; for a browser site the tab block page is used and the browser is never
+   closed). Strikes live in memory, window `friction_window_min`.
+6. **Adaptive timing** (`adaptive_timing`): +60% delay after 5+ on-task checks (capped
+   at 3x max); quick follow-up after a nudge; exam mode cuts delays by 40%.
+7. **Weekly schedule and exam mode**: `schedule_days` (mon-fri, mon,tue), `schedule_blocks`
+   (16:00-19:00, 20:30-22:00), `exam_mode_until` (YYYY-MM-DD; strict close + faster
+   checks).
+8. **Nudge language** (`nudge_language`): added to the nudge prompt; Italian fallback
+   nudges exist. Interface labels stay English.
+9. **Streaks, weekly goal, CSV**: `ContextDB.streaks`, `weekly_goal_minutes`, dashboard
+   streak + weekly progress, Review "Export checks as CSV".
+10. **Harder quit**: with the lock on, quit in a monitoring/studying state asks for
+    the passphrase (`quit_protection`); wrong/cancel is logged as `quit_attempt`, a
+    correct one as `quit`. `watchdog_enabled`: a detached `--watchdog <pid>` process
+    restarts FocusGate in the tray if it stops with `clean_shutdown` false while the
+    lock is on; a normal quit marks clean and the watchdog exits. Tray label shows it.
+11. **One-click Start studying** on the dashboard: applies the chosen preset, terminates
+    blocked apps, starts checks at once.
+12. **Signed releases, CI, update check**: `.github/workflows/ci.yml` (tests + installer
+    artifact), "Check for updates" on Privacy & System via GitHub releases API.
+    Signing needs a certificate and is documented, not automated here.
+
+Tests: `tests/test_v130.py`. UI smoke on real Windows Qt: all six pages build, private
+lists save and reload, tab verdict blocks reddit.com, quit needs passphrase in a
+locked monitoring state and a wrong passphrase is refused.

@@ -77,12 +77,14 @@ def classify_system_prompt(
     return prompt
 
 
-def nudge_system_prompt(task: str, tone: str = "", context: str = "") -> str:
+def nudge_system_prompt(task: str, tone: str = "", context: str = "", language: str = "English") -> str:
     tone = (tone or "").strip() or "Firm but kind"
+    language = (language or "").strip() or "English"
     prompt = (
         "You are FocusGate, a focus coach.\n"
         f"The user's declared task is: \"{task}\".\n"
         f"Tone for your message: {tone}.\n"
+        f"Write the message in this language: {language}.\n"
         "The user just got distracted. Write ONE short nudge message that tells them to "
         "stop and get back to their task.\n"
         "Rules: at most 160 characters, one or two sentences, no emojis, no hashtags, "
@@ -266,14 +268,14 @@ class FocusAI:
         return parse_classification(reply, source)
 
     # -- function 2: generate_nudge
-    async def nudge(self, app: str, task: str, *, tone: str = "", context: str = "") -> Nudge:
+    async def nudge(self, app: str, task: str, *, tone: str = "", context: str = "", language: str = "English") -> Nudge:
         _, Message, _, _ = _tinyllm()
         user = (
             f"The user was just distracted by: {app or 'an unknown app'}.\n"
             "Write the nudge message as JSON."
         )
         messages = [
-            Message(role="system", content=nudge_system_prompt(task, tone, context)),
+            Message(role="system", content=nudge_system_prompt(task, tone, context, language)),
             Message(role="user", content=user),
         ]
         reply = await self._call(messages, max_tokens=120)

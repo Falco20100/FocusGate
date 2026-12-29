@@ -76,6 +76,39 @@ class AIEngine:
         blocked: list[str],
         context: str = "",
         site: str = "",
+        fallback_provider: ProviderConfig | None = None,
+        fallback_key: str = "",
+    ) -> Classification:
+        result = await self._classify_once(
+            provider, api_key, jpeg=jpeg, exe=exe, title=title, task=task, allowed=allowed,
+            blocked=blocked, context=context, site=site,
+        )
+        # Second look: the first model said it is not sure. Ask the fallback model once.
+        if result.sure is False and fallback_provider is not None:
+            try:
+                second = await self._classify_once(
+                    fallback_provider, fallback_key, jpeg=jpeg, exe=exe, title=title, task=task,
+                    allowed=allowed, blocked=blocked, context=context, site=site,
+                )
+                if second.sure:
+                    return second
+            except Exception:
+                pass
+        return result
+
+    async def _classify_once(
+        self,
+        provider: ProviderConfig,
+        api_key: str,
+        *,
+        jpeg: bytes | None,
+        exe: str,
+        title: str,
+        task: str,
+        allowed: list[str],
+        blocked: list[str],
+        context: str = "",
+        site: str = "",
     ) -> Classification:
         ai = FocusAI(provider, api_key)
         starting_mode = self.effective_mode(provider)
@@ -125,10 +158,14 @@ class AIEngine:
     # ------------------------------------------------------------------ nudge
     async def nudge(
         self, provider: ProviderConfig, api_key: str, *, app: str, task: str,
-        tone: str = "", context: str = "",
+        tone: str = "", context: str = "", language: str = "English",
     ) -> str:
         ai = FocusAI(provider, api_key)
-        result = await ai.nudge(app, task, tone=tone, context=context)
+        try:
+            result = await ai.nudge(app, task, tone=tone, context=context, language=language)
+        except TypeError:
+            # A patched or fake AI object may not accept the language argument.
+            result = await ai.nudge(app, task, tone=tone, context=context)
         return result.message
 
     # ------------------------------------------------------------------ test

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_NAME, __version__
-from ..widgets import Card, PageHeader, Toggle
+from ..widgets import Card, ListEditor, PageHeader, Toggle, form_row
 
 
 class PrivacyPage(QWidget):
@@ -99,6 +99,41 @@ class PrivacyPage(QWidget):
         shot_card.body.addLayout(row)
         root.addWidget(shot_card)
 
+        # ---------------------------------------------------------- private windows
+        private_card = Card(
+            "Private apps and sites",
+            "FocusGate never takes a screenshot of these and never sends them to the AI provider. "
+            "They count as neutral: no close, no study credit. Matching apps use process names (bank.exe); sites use domains (mybank.com).",
+        )
+        priv_row = QHBoxLayout()
+        priv_row.setSpacing(14)
+        pa_col = QVBoxLayout()
+        pa_lbl = QLabel("Private apps")
+        pa_lbl.setStyleSheet("font-weight: 600;")
+        pa_col.addWidget(pa_lbl)
+        self.private_apps = ListEditor(placeholder="e.g. bank.exe, keepass.exe", hint="Process names ending in .exe.")
+        pa_col.addWidget(self.private_apps)
+        priv_row.addLayout(pa_col, 1)
+        ps_col = QVBoxLayout()
+        ps_lbl = QLabel("Private sites")
+        ps_lbl.setStyleSheet("font-weight: 600;")
+        ps_col.addWidget(ps_lbl)
+        self.private_sites = ListEditor(placeholder="e.g. mybank.com, web.whatsapp.com", hint="Domains or URL parts.")
+        ps_col.addWidget(self.private_sites)
+        priv_row.addLayout(ps_col, 1)
+        private_card.body.addLayout(priv_row)
+        priv_btn_row = QHBoxLayout()
+        save_priv = QPushButton("Save private lists")
+        save_priv.setObjectName("primary")
+        save_priv.clicked.connect(self._save_private)
+        priv_btn_row.addWidget(save_priv)
+        self.private_msg = QLabel("")
+        self.private_msg.setObjectName("hint")
+        self.private_msg.setWordWrap(True)
+        priv_btn_row.addWidget(self.private_msg, 1)
+        private_card.body.addLayout(priv_btn_row)
+        root.addWidget(private_card)
+
         # ---------------------------------------------------------- browser extension
         browser_card = Card(
             "Browser extension",
@@ -142,6 +177,28 @@ class PrivacyPage(QWidget):
         self.lock_msg = QLabel("")
         self.lock_msg.setWordWrap(True)
         lock_card.body.addWidget(self.lock_msg)
+        q_row = QHBoxLayout()
+        q_row.setSpacing(14)
+        self.quit_toggle = Toggle(True)
+        self.quit_toggle.toggled.connect(lambda checked: self._set_flag("quit_protection", checked, "quit_msg"))
+        q_row.addWidget(form_row(
+            "Ask for the passphrase to quit", self.quit_toggle,
+            "While the lock is on and a session is running, Quit (tray or window) needs the passphrase. A wrong or cancelled quit is logged as a bypass.",
+        ), 1)
+        lock_card.body.addLayout(q_row)
+        w_row = QHBoxLayout()
+        w_row.setSpacing(14)
+        self.watchdog_toggle = Toggle(True)
+        self.watchdog_toggle.toggled.connect(lambda checked: self._set_flag("watchdog_enabled", checked, "quit_msg"))
+        w_row.addWidget(form_row(
+            "Restart FocusGate if it is stopped while locked", self.watchdog_toggle,
+            "A small watchdog process restarts FocusGate in the tray if the app is closed by Task Manager or crashes during a locked session. A quit with the passphrase stops it cleanly.",
+        ), 1)
+        lock_card.body.addLayout(w_row)
+        self.quit_msg = QLabel("")
+        self.quit_msg.setObjectName("hint")
+        self.quit_msg.setWordWrap(True)
+        lock_card.body.addWidget(self.quit_msg)
         bypass_cap = QLabel("Bypass log (newest first)")
         bypass_cap.setObjectName("hint")
         lock_card.body.addWidget(bypass_cap)
@@ -198,15 +255,63 @@ class PrivacyPage(QWidget):
         about.setWordWrap(True)
         about.setObjectName("muted")
         about_card.body.addWidget(about)
+        upd_row = QHBoxLayout()
+        self.update_btn = QPushButton("Check for updates")
+        self.update_btn.clicked.connect(self._check_updates)
+        upd_row.addWidget(self.update_btn)
+        self.update_label = QLabel("")
+        self.update_label.setObjectName("hint")
+        self.update_label.setWordWrap(True)
+        upd_row.addWidget(self.update_label, 1)
+        about_card.body.addLayout(upd_row)
         root.addWidget(about_card)
+        self.ctrl.update_result.connect(self._on_update_result)
         root.addStretch(1)
 
         self.startup_toggle.blockSignals(True)
         self.startup_toggle.setChecked(bool(self.ctrl.config.system.start_with_windows))
         self.startup_toggle._update_text(self.startup_toggle.isChecked())
         self.startup_toggle.blockSignals(False)
+        self.private_apps.set_values(self.ctrl.config.rules.private_apps)
+        self.private_sites.set_values(self.ctrl.config.rules.private_sites)
+        self.quit_toggle.blockSignals(True)
+        self.quit_toggle.setChecked(bool(self.ctrl.config.system.quit_protection))
+        self.quit_toggle._update_text(self.quit_toggle.isChecked())
+        self.quit_toggle.blockSignals(False)
+        self.watchdog_toggle.blockSignals(True)
+        self.watchdog_toggle.setChecked(bool(self.ctrl.config.system.watchdog_enabled))
+        self.watchdog_toggle._update_text(self.watchdog_toggle.isChecked())
+        self.watchdog_toggle.blockSignals(False)
 
     # ------------------------------------------------------------------ actions
+    def _save_private(self) -> None:
+        ok, message = self.ctrl.update_rule_fields(
+            private_apps=self.private_apps.values(), private_sites=self.private_sites.values()
+        )
+        self.private_msg.setText(
+            "Private lists saved. These apps and sites are never screenshotted or sent to the AI."
+            if ok else message
+        )
+        self.private_msg.setStyleSheet("color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;")
+        if ok:
+            self.ctrl.settings_imported.emit()
+
+    def _set_flag(self, field: str, checked: bool, label_name: str) -> None:
+        if not hasattr(self, label_name):
+            return
+        ok, message = self.ctrl.set_system_flag(field, bool(checked))
+        label = getattr(self, label_name)
+        label.setText(message if ok else message)
+        label.setStyleSheet("color: #166534; font-weight: 600;" if ok else "color: #B91C1C; font-weight: 600;")
+
+    def _check_updates(self) -> None:
+        self.update_btn.setEnabled(False)
+        self.update_label.setText("Checking GitHub for the newest release...")
+        self.ctrl.check_updates_async()
+
+    def _on_update_result(self, message: str) -> None:
+        self.update_btn.setEnabled(True)
+        self.update_label.setText(message)
     def _open_folder(self) -> None:
         try:
             os.startfile(str(self.ctrl.data_dir()))  # noqa: S606
@@ -282,6 +387,12 @@ class PrivacyPage(QWidget):
         except Exception as exc:
             self.backup_msg.setText(f"Import failed: {exc}")
 
+    def reload_settings(self) -> None:
+        """Load settings after an import or a change on another page (keeps unsaved edits otherwise)."""
+        self.private_apps.set_values(self.ctrl.config.rules.private_apps)
+        self.private_sites.set_values(self.ctrl.config.rules.private_sites)
+        self.refresh()
+
     def refresh(self) -> None:
         value = bool(self.ctrl.config.system.start_with_windows)
         if self.startup_toggle.isChecked() != value:
@@ -296,6 +407,15 @@ class PrivacyPage(QWidget):
             self.bridge_toggle._update_text(bridge_on)
             self.bridge_toggle.blockSignals(False)
         self._update_bridge_status()
+        for toggle, value in (
+            (self.quit_toggle, bool(self.ctrl.config.system.quit_protection)),
+            (self.watchdog_toggle, bool(self.ctrl.config.system.watchdog_enabled)),
+        ):
+            if toggle.isChecked() != value:
+                toggle.blockSignals(True)
+                toggle.setChecked(value)
+                toggle._update_text(value)
+                toggle.blockSignals(False)
         locked = self.ctrl.lock_enabled()
         self.lock_status.setText("Lock is on." if locked else "Lock is off.")
         self.lock_btn.setText("Turn off lock" if locked else "Turn on lock")

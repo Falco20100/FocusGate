@@ -1,5 +1,5 @@
 """FocusGate - an open-source, AI-powered dynamic app blocker for Windows."""
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 APP_NAME = "FocusGate"
 APP_USER_MODEL_ID = "FocusGate.App"

@@ -223,7 +223,7 @@ class MainWindow(QMainWindow):
         self._pages["context"].load_form()
         self._pages["context"].refresh()
         self._pages["review"].refresh()
-        self._pages["privacy"].refresh()
+        self._pages["privacy"].reload_settings()
 
     # ------------------------------------------------------------------ close to tray
     def allow_close(self) -> None:

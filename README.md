@@ -24,16 +24,29 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
   ("Discord is on-task for me"), a table of habits learned from recent checks, and
   study presets (task + allowed apps + goal) that switch from the dashboard or tray.
 - **Review**: focus time today and this week, a 7-day bar chart, on-task share, top
-  distractions and best focus hours, built from local check counts.
+  distractions, best focus hours, an AI trust score (on-task overrides vs distraction
+  verdicts, per app) and CSV export of all checks.
+- **Sites and privacy**: blocked and allowed sites (domains or URL parts), private apps
+  and private sites that are never screenshotted and never sent to the AI, a friction
+  ladder (1st distraction: nudge only, 2nd: close, 3rd+: cooling-off block), a trust
+  guard (apps you often marked on-task need AI confidence 0.90 to close), adaptive check
+  timing, weekly study days and blocks, exam mode, nudge language, weekly goal.
+- **Second opinion**: optional fallback provider/model asked once when the first model
+  answers `sure: false`; its verdict is used only if the second model is sure.
+- **Dashboard extras**: one-click Start studying (applies the preset, closes known
+  distraction apps, checks at once), goal streak and weekly goal progress.
 - **Privacy & System**: local-first data in `%APPDATA%\FocusGate`, screenshots never
   saved to disk, browser extension bridge, commitment lock with a bypass log, start
   with Windows, export/import all data (settings, context, feedback, presets, habits),
-  clear history.
 - **Tray**: status, pause with a typed reason (15/30/60 min), resume, lock now, quit.
+  With the commitment lock on, quit during a session asks for the passphrase, a wrong
+  or cancelled quit is logged, and a small watchdog restarts FocusGate in the tray if
+  it is stopped (Task Manager, crash). A quit with the passphrase stops it cleanly.
+  Check for updates is on **Privacy & System**.
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.2.1.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.3.0.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -75,7 +88,12 @@ for your Windows account.
    Then the window is closed (`WM_CLOSE`, optional Strict mode) or minimized, and a
    Windows toast (with a **That was on-task** button) plus an optional on-screen banner
    with the same button show the nudge. System windows (`explorer.exe`, FocusGate
-   itself, and others) are never touched.
+   itself, and others) are never touched. With the friction ladder on, the first
+   distraction is only a nudge and a third one starts a cooling-off block (the app is
+   closed again at once; a blocked site is shown as a block page in its tab).
+   With the trust guard on, an app you marked on-task 2+ times needs AI confidence 0.90
+   before FocusGate closes it. Blocked and allowed sites are checked before the AI;
+   private apps and sites are never screenshotted or sent to the AI.
 7. On-task, confident checks add the elapsed time to the goal. When the goal is met,
    checks stop until you press **I finished my task** (a note plus an optional local
    proof file). That starts the break timer. The same button unlocks a break early
@@ -98,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.2.1.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.3.0.exe`.
 
 Run from source:
 
@@ -122,6 +140,9 @@ FocusGate on `http://127.0.0.1:8765`, so blocked words can match the real site a
 the AI prompt gets a line `Active browser page: ...`.
 
 1. Start FocusGate. The bridge is on by default (check **Privacy & System**).
+   The extension also receives a verdict for each reported tab: a blocked site or a
+   cooling-off block shows a local FocusGate block page in that tab only, so your other
+   study tabs stay open. The bridge answers on 127.0.0.1 and keeps nothing on disk.
 2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
 3. Press **Load unpacked** and select the `browser-extension` folder.
 4. Pin the extension and open its popup to see the connection status.

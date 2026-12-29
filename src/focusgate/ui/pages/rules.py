@@ -225,6 +225,124 @@ class RulesPage(QWidget):
         limit_card.body.addWidget(sched_hint)
         root.addWidget(limit_card)
 
+        row4 = QHBoxLayout()
+        row4.setSpacing(14)
+        self.adaptive = Toggle(True)
+        row4.addWidget(form_row(
+            "Adaptive check timing", self.adaptive,
+            "Long clear on-task streak: check less often. Right after a nudge: check sooner. Exam mode: check faster.",
+        ), 1)
+        self.trust = Toggle(True)
+        row4.addWidget(form_row(
+            "Trust guard", self.trust,
+            "If you often marked an app on-task, the AI must be very sure (0.90) before FocusGate closes it.",
+        ), 1)
+        limit_card.body.addLayout(row4)
+
+        sched_row2 = QHBoxLayout()
+        sched_row2.setSpacing(14)
+        self.schedule_days = QLineEdit()
+        self.schedule_days.setPlaceholderText("empty = every day, e.g. mon-fri")
+        sched_row2.addWidget(form_row("Days", self.schedule_days), 1)
+        self.schedule_blocks = QLineEdit()
+        self.schedule_blocks.setPlaceholderText("empty = From-To above, e.g. 16:00-19:00, 20:30-22:00")
+        sched_row2.addWidget(form_row("Study blocks", self.schedule_blocks), 2)
+        limit_card.body.addLayout(sched_row2)
+        sched_row3 = QHBoxLayout()
+        sched_row3.setSpacing(14)
+        self.exam_until = QLineEdit()
+        self.exam_until.setPlaceholderText("YYYY-MM-DD, empty = off")
+        sched_row3.addWidget(form_row(
+            "Exam mode until", self.exam_until,
+            "Until this date: strict close is used and checks run about 40% faster.",
+        ), 1)
+        self.weekly_goal = QSpinBox()
+        self.weekly_goal.setRange(0, 3360)
+        self.weekly_goal.setSingleStep(30)
+        self.weekly_goal.setSuffix(" min")
+        sched_row3.addWidget(form_row(
+            "Weekly study goal", self.weekly_goal, "0 = off. Shown on the dashboard with your streak.",
+        ), 1)
+        limit_card.body.addLayout(sched_row3)
+        root.addWidget(limit_card)
+
+        # ---------------------------------------------------------- sites and friction
+        site_card = Card(
+            "Sites, privacy and friction",
+            "Site rules use domains or URL parts, e.g. reddit.com or youtube.com/@course. "
+            "Private apps and sites are never screenshotted and never sent to the AI.",
+        )
+        site_row = QHBoxLayout()
+        site_row.setSpacing(14)
+        block_col = QVBoxLayout()
+        blk_lbl = QLabel("Blocked sites")
+        blk_lbl.setStyleSheet("font-weight: 600;")
+        block_col.addWidget(blk_lbl)
+        self.blocked_sites = ListEditor(
+            placeholder="e.g. reddit.com, tiktok.com, youtube.com/shorts",
+            hint="A bare domain matches it and its subdomains. A part with / or ? matches any URL that contains it.",
+        )
+        block_col.addWidget(self.blocked_sites)
+        site_row.addLayout(block_col, 1)
+        allow_col = QVBoxLayout()
+        all_lbl = QLabel("Allowed sites")
+        all_lbl.setStyleSheet("font-weight: 600;")
+        allow_col.addWidget(all_lbl)
+        self.allowed_sites = ListEditor(
+            placeholder="e.g. youtube.com/@mycourse, wikipedia.org",
+            hint="Always on-task, even when a blocked word appears in the page title or address.",
+        )
+        allow_col.addWidget(self.allowed_sites)
+        site_row.addLayout(allow_col, 1)
+        site_card.body.addLayout(site_row)
+
+        priv_row = QHBoxLayout()
+        priv_row.setSpacing(14)
+        pa_col = QVBoxLayout()
+        pa_lbl = QLabel("Private apps (no screenshot, no AI)")
+        pa_lbl.setStyleSheet("font-weight: 600;")
+        pa_col.addWidget(pa_lbl)
+        self.private_apps = ListEditor(placeholder="e.g. bank.exe, keepass.exe", hint="Process names ending in .exe.")
+        pa_col.addWidget(self.private_apps)
+        priv_row.addLayout(pa_col, 1)
+        ps_col = QVBoxLayout()
+        ps_lbl = QLabel("Private sites (no screenshot, no AI)")
+        ps_lbl.setStyleSheet("font-weight: 600;")
+        ps_col.addWidget(ps_lbl)
+        self.private_sites = ListEditor(placeholder="e.g. mybank.com, web.whatsapp.com", hint="Domains or URL parts.")
+        ps_col.addWidget(self.private_sites)
+        priv_row.addLayout(ps_col, 1)
+        site_card.body.addLayout(priv_row)
+
+        fric_row = QHBoxLayout()
+        fric_row.setSpacing(14)
+        self.friction = Toggle(False)
+        fric_row.addWidget(form_row(
+            "Friction ladder", self.friction,
+            "Off: same reaction every time. On: 1st distraction = nudge only, 2nd = close, 3rd = cooling-off block.",
+        ), 1)
+        self.friction_nudge_first = Toggle(True)
+        fric_row.addWidget(form_row(
+            "First strike is a nudge only", self.friction_nudge_first,
+            "No window is closed on the first distraction in the time window.",
+        ), 1)
+        site_card.body.addLayout(fric_row)
+        fric_row2 = QHBoxLayout()
+        fric_row2.setSpacing(14)
+        self.friction_strikes = QSpinBox()
+        self.friction_strikes.setRange(2, 10)
+        fric_row2.addWidget(form_row("Strike for cooling-off", self.friction_strikes), 1)
+        self.friction_cooldown = QSpinBox()
+        self.friction_cooldown.setRange(1, 120)
+        self.friction_cooldown.setSuffix(" min")
+        fric_row2.addWidget(form_row("Cooling-off block", self.friction_cooldown), 1)
+        self.friction_window = QSpinBox()
+        self.friction_window.setRange(5, 480)
+        self.friction_window.setSuffix(" min")
+        fric_row2.addWidget(form_row("Strike memory", self.friction_window), 1)
+        site_card.body.addLayout(fric_row2)
+        root.addWidget(site_card)
+
         # ---------------------------------------------------------- task and nudges
         nudge_card = Card("Task and nudge messages")
         self.task = QLineEdit()
@@ -240,6 +358,16 @@ class RulesPage(QWidget):
         nudge_lbl.setStyleSheet("font-weight: 600;")
         nudge_card.body.addWidget(nudge_lbl)
         nudge_card.body.addWidget(self.nudges)
+        lang_row = QHBoxLayout()
+        self.nudge_language = QComboBox()
+        for lang in ("English", "Italiano", "Español", "Français", "Deutsch"):
+            self.nudge_language.addItem(lang)
+        lang_row.addWidget(form_row(
+            "Nudge language", self.nudge_language,
+            "The AI writes nudges in this language. The interface labels stay in English.",
+        ), 1)
+        lang_row.addStretch(1)
+        nudge_card.body.addLayout(lang_row)
         root.addWidget(nudge_card)
         root.addStretch(1)
 
@@ -284,6 +412,24 @@ class RulesPage(QWidget):
         self.schedule_toggle.setChecked(r.schedule_enabled)
         self.schedule_start.setText(r.schedule_start)
         self.schedule_end.setText(r.schedule_end)
+        self.schedule_days.setText(r.schedule_days)
+        self.schedule_blocks.setText(r.schedule_blocks)
+        self.exam_until.setText(r.exam_mode_until)
+        self.weekly_goal.setValue(r.weekly_goal_minutes)
+        self.adaptive.setChecked(r.adaptive_timing)
+        self.trust.setChecked(r.trust_enabled)
+        self.blocked_sites.set_values(r.blocked_sites)
+        self.allowed_sites.set_values(r.allowed_sites)
+        self.private_apps.set_values(r.private_apps)
+        self.private_sites.set_values(r.private_sites)
+        self.friction.setChecked(r.friction_enabled)
+        self.friction_nudge_first.setChecked(r.friction_nudge_first)
+        self.friction_strikes.setValue(r.friction_strikes)
+        self.friction_cooldown.setValue(r.friction_cooldown_min)
+        self.friction_window.setValue(r.friction_window_min)
+        if self.nudge_language.findText(r.nudge_language) < 0:
+            self.nudge_language.addItem(r.nudge_language)
+        self.nudge_language.setCurrentText(r.nudge_language)
 
     def _reset_defaults(self) -> None:
         self._load_rules(RulesConfig())
@@ -311,6 +457,22 @@ class RulesPage(QWidget):
                 schedule_enabled=bool(self.schedule_toggle.isChecked()),
                 schedule_start=self.schedule_start.text().strip() or "08:00",
                 schedule_end=self.schedule_end.text().strip() or "22:00",
+                schedule_days=self.schedule_days.text().strip(),
+                schedule_blocks=self.schedule_blocks.text().strip(),
+                exam_mode_until=self.exam_until.text().strip(),
+                weekly_goal_minutes=int(self.weekly_goal.value()),
+                adaptive_timing=bool(self.adaptive.isChecked()),
+                trust_enabled=bool(self.trust.isChecked()),
+                blocked_sites=self.blocked_sites.values(),
+                allowed_sites=self.allowed_sites.values(),
+                private_apps=self.private_apps.values(),
+                private_sites=self.private_sites.values(),
+                friction_enabled=bool(self.friction.isChecked()),
+                friction_nudge_first=bool(self.friction_nudge_first.isChecked()),
+                friction_strikes=int(self.friction_strikes.value()),
+                friction_cooldown_min=int(self.friction_cooldown.value()),
+                friction_window_min=int(self.friction_window.value()),
+                nudge_language=self.nudge_language.currentText(),
             )
         except Exception as exc:
             self._show(self._clean_error(exc), ok=False)

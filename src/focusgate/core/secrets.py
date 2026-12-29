@@ -50,19 +50,19 @@ class SecretStore:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(json.dumps(data), encoding="utf-8")
 
-    def set_api_key(self, key: str) -> None:
+    def _set(self, name: str, key: str) -> None:
         key = (key or "").strip()
         data = self._read()
         if not key:
-            data.pop("api_key", None)
+            data.pop(name, None)
         else:
             if not _dpapi_available():
                 raise RuntimeError("Windows DPAPI is not available on this system.")
-            data["api_key"] = _protect(key)
+            data[name] = _protect(key)
         self._write(data)
 
-    def get_api_key(self) -> str:
-        token = self._read().get("api_key")
+    def _get(self, name: str) -> str:
+        token = self._read().get(name)
         if not token:
             return ""
         if not _dpapi_available():
@@ -72,8 +72,23 @@ class SecretStore:
         except Exception:
             return ""
 
+    def set_api_key(self, key: str) -> None:
+        self._set("api_key", key)
+
+    def get_api_key(self) -> str:
+        return self._get("api_key")
+
     def has_api_key(self) -> bool:
         return bool(self._read().get("api_key"))
+
+    def set_fallback_key(self, key: str) -> None:
+        self._set("fallback_api_key", key)
+
+    def get_fallback_key(self) -> str:
+        return self._get("fallback_api_key")
+
+    def has_fallback_key(self) -> bool:
+        return bool(self._read().get("fallback_api_key"))
 
     def clear(self) -> None:
         try:

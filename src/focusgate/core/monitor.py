@@ -20,8 +20,8 @@ from ..win.capture import Screenshot
 from ..win.window import ActiveWindow, is_screen_locked
 from .history import History
 from .models import AppConfig, Classification, parse_budgets
-from .rules import BROWSER_EXES, classify_by_rules
-from .scheduler import credit_cap, next_delay, within_schedule
+from .rules import BROWSER_EXES, classify_by_rules, match_site, site_host
+from .scheduler import credit_cap, exam_mode_active, next_delay, within_schedule
 from .secrets import SecretStore
 from .state import StudyState
 
@@ -35,6 +35,13 @@ FALLBACK_NUDGES = [
     "You are off track. Close it and return to your work.",
     "Notice the pull, then come back to your task.",
     "That is a distraction. Finish your next study block first.",
+]
+
+FALLBACK_NUDGES_ITALIAN = [
+    "Occhi sul compito. La distrazione puo aspettare.",
+    "Sei fuori strada. Chiudi e torna al lavoro.",
+    "Nota la voglia, poi torna al tuo compito.",
+    "Questa e una distrazione. Prima finisci il prossimo blocco di studio.",
 ]
 
 
@@ -119,6 +126,10 @@ class MonitorEngine:
         self._ai_cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self._prev_check_ts: float | None = None
         self._last_site = ""
+        self._on_task_streak = 0
+        self._strikes: dict[str, list[float]] = {}
+        self._cooldowns: dict[str, float] = {}
+        self._trust_cache: dict[str, tuple[float, dict]] = {}
 
     # ------------------------------------------------------------------ thread
     def start(self) -> None:
@@ -156,7 +167,54 @@ class MonitorEngine:
         if self._follow_up:
             self._follow_up = False
             return 1.5
-        return next_delay(rules.interval_min_s, rules.interval_max_s, self._rng)
+        delay = next_delay(rules.interval_min_s, rules.interval_max_s, self._rng)
+        if rules.adaptive_timing and self._on_task_streak >= 5:
+            # Long clear on-task streak: check less often, but never more than 3x max.
+            delay = min(delay * 1.6, max(rules.interval_max_s * 3.0, rules.interval_max_s + 30.0))
+        if exam_mode_active(rules, self._clock()):
+            delay = max(2.0, delay * 0.6)
+        return delay
+
+    # ------------------------------------------------------------------ friction helpers
+    def _friction_key(self, win: ActiveWindow, site: str) -> str:
+        exe_key = (win.exe or "").lower()
+        host = site_host(site) if exe_key in BROWSER_EXES else ""
+        if host.startswith("www."):
+            host = host[4:]
+        return ("site:" + host) if host else exe_key
+
+    def _prune_friction(self, now: float) -> None:
+        window = max(5, int(self._config().rules.friction_window_min)) * 60.0
+        for key in list(self._strikes):
+            keep = [t for t in self._strikes[key] if now - t <= window]
+            if keep:
+                self._strikes[key] = keep
+            else:
+                self._strikes.pop(key, None)
+        for key, until in list(self._cooldowns.items()):
+            if until <= now:
+                self._cooldowns.pop(key, None)
+
+    def site_block(self, url: str) -> dict | None:
+        """For the browser extension: is this site in a cooling-off block right now?"""
+        rules = self._config().rules
+        if not rules.friction_enabled:
+            return None
+        host = site_host(url)
+        if not host:
+            return None
+        if host.startswith("www."):
+            host = host[4:]
+        now = self._clock()
+        with self._lock:
+            self._prune_friction(now)
+            for key, until in self._cooldowns.items():
+                if not key.startswith("site:"):
+                    continue
+                blocked_host = key[5:]
+                if (host == blocked_host or host.endswith("." + blocked_host)) and until > now:
+                    return {"until_s": max(0.0, until - now), "site": host}
+        return None
 
     def _step(self) -> float:
         """One loop iteration. Returns the delay before the next one."""
@@ -216,6 +274,20 @@ class MonitorEngine:
             now = self._clock()
 
         site = self._detect_site(win)
+        fkey = self._friction_key(win, site)
+        with self._lock:
+            self._prune_friction(now)
+            cooldown_until = self._cooldowns.get(fkey)
+        if rules.friction_enabled and cooldown_until is not None and cooldown_until > now:
+            left = max(1, int((cooldown_until - now) // 60) + 1)
+            name = fkey.replace("site:", "")
+            verdict = {
+                "on_task": False, "confidence": 1.0, "category": "distraction",
+                "evidence": f"Cooling-off block is active for {name}: about {left} min left",
+                "source": "friction", "sure": True, "_cooldown_hit": True,
+            }
+            self._apply(now, win, verdict, credit=False)
+            return
 
         knowledge = self.knowledge
         try:
@@ -228,9 +300,11 @@ class MonitorEngine:
         verdict = classify_by_rules(
             win.exe, win.title,
             allowed_apps=rules.allowed_apps, blocked=rules.blocked, learned=learned, site=site,
+            blocked_sites=rules.blocked_sites, allowed_sites=rules.allowed_sites,
+            private_apps=rules.private_apps, private_sites=rules.private_sites,
         )
         if verdict is not None:
-            self._apply(now, win, verdict, credit=True)
+            self._apply(now, win, verdict, credit=verdict.get("source") != "private")
             return
 
         # Same app and title seen recently: reuse the last AI verdict (source 'cache').
@@ -256,6 +330,8 @@ class MonitorEngine:
 
         api_key = self.secrets.get_api_key()
         task = cfg.task_description or "Studying / doing homework"
+        fb_provider = cfg.provider.fallback_provider()
+        fb_key = self.secrets.get_fallback_key() if fb_provider is not None else ""
         loop = asyncio.new_event_loop()
         try:
             result = loop.run_until_complete(
@@ -265,6 +341,7 @@ class MonitorEngine:
                     exe=win.exe, title=win.title, task=task,
                     allowed=rules.allowed_apps, blocked=rules.blocked,
                     context=context, site=site,
+                    fallback_provider=fb_provider, fallback_key=fb_key,
                 )
             )
         except AIError as exc:
@@ -278,6 +355,8 @@ class MonitorEngine:
                     use_fallback_keywords=True,
                     fallback_keywords=rules.fallback_keywords,
                     site=site,
+                    blocked_sites=rules.blocked_sites, allowed_sites=rules.allowed_sites,
+                    private_apps=rules.private_apps, private_sites=rules.private_sites,
                 )
             if verdict is not None:
                 self._apply(now, win, verdict, credit=verdict["on_task"])
@@ -309,7 +388,7 @@ class MonitorEngine:
         exe_key = (win.exe or "").lower()
 
         # Daily time budget: an on-task budgeted app becomes a distraction when used up.
-        if on_task and self.knowledge is not None:
+        if on_task and verdict.get("source") != "private" and self.knowledge is not None:
             budget_min = parse_budgets(rules.budgets).get(exe_key)
             if budget_min is not None:
                 try:
@@ -323,6 +402,42 @@ class MonitorEngine:
                         "source": "budget",
                     })
                     on_task = False
+
+        # Trust guard: an app the user often marked on-task needs a very sure AI answer.
+        if (
+            not on_task and rules.trust_enabled and self.knowledge is not None
+            and str(verdict.get("source", "")) in ("vision", "title", "ocr", "cache", "second_opinion")
+        ):
+            info: dict | None = None
+            try:
+                cached = self._trust_cache.get(exe_key)
+                if cached is None or now - cached[0] > 60.0:
+                    cached = (now, self.knowledge.app_override_stats(exe_key, days=30, now=now))
+                    self._trust_cache[exe_key] = cached
+                info = cached[1]
+            except Exception:
+                info = None
+            if info is not None:
+                total = int(info.get("overrides", 0)) + int(info.get("distracted", 0))
+                share = (int(info.get("overrides", 0)) / total) if total else 0.0
+                if (
+                    int(info.get("overrides", 0)) >= 2 and share >= 0.25
+                    and (not verdict.get("sure", True) or float(verdict.get("confidence", 0.0)) < 0.9)
+                ):
+                    verdict.update({
+                        "on_task": True, "confidence": 0.0, "category": "unknown",
+                        "evidence": (
+                            f"Trust guard: {info['overrides']} past on-task overrides for {exe_key}, "
+                            "so the AI must be very sure before closing"
+                        )[:200],
+                        "source": "trust", "sure": False,
+                    })
+                    on_task = True
+
+        if on_task:
+            self._on_task_streak += 1
+        else:
+            self._on_task_streak = 0
 
         elapsed = 0.0 if self._prev_check_ts is None else min(max(0.0, now - self._prev_check_ts), 120.0)
         self._prev_check_ts = now
@@ -363,6 +478,46 @@ class MonitorEngine:
 
         app = win.exe or (win.title or "unknown app")[:40]
         now2 = self._clock()
+        fkey = self._friction_key(win, self._last_site)
+        is_cooldown = bool(verdict.get("_cooldown_hit"))
+
+        # Friction ladder: first strike is a nudge only, later strikes lead to a cooling-off block.
+        if rules.friction_enabled and not is_cooldown:
+            count = 0
+            with self._lock:
+                self._prune_friction(now2)
+                strikes = self._strikes.setdefault(fkey, [])
+                strikes.append(now2)
+                count = len(strikes)
+                if count >= rules.friction_strikes:
+                    self._cooldowns[fkey] = now2 + rules.friction_cooldown_min * 60.0
+                    self._strikes[fkey] = []
+            if count == 1 and rules.friction_nudge_first:
+                nudge = self._pick_nudge(cfg)
+                self._notify_and_prompt(cfg, win, nudge)
+                self._finish_nudge(app, "nudge_only", nudge, True, verdict)
+                self._follow_up = True
+                return
+            if count >= rules.friction_strikes:
+                self.history.add(
+                    "friction", key=fkey, app=win.exe or "", minutes=rules.friction_cooldown_min,
+                    strikes=count,
+                )
+
+        if fkey.startswith("site:") and rules.friction_enabled:
+            # A browser site handled by the friction ladder: the extension blocks the tab; never close the browser.
+            last = self._last_enforced.get(fkey)
+            nudge = self._pick_nudge(cfg)
+            notified = False
+            if last is None or now2 - last >= rules.nudge_cooldown_s:
+                self._last_enforced[fkey] = now2
+                self._notify_and_prompt(cfg, win, nudge)
+                notified = True
+            self._finish_nudge(app, "tab_block", nudge, notified, verdict)
+            return
+
+        if is_cooldown:
+            self._last_enforced.pop(exe_key, None)
         last = self._last_enforced.get(exe_key)
         # Act on the same app at most once per cooldown window.
         if last is not None and now2 - last < rules.nudge_cooldown_s:
@@ -381,7 +536,7 @@ class MonitorEngine:
             # A close warning is already on screen. One at a time.
             return
 
-        if rules.close_warning_s > 0 and self._prompt is not None:
+        if not is_cooldown and rules.close_warning_s > 0 and self._prompt is not None:
             self._start_pending(now2, win, verdict, rules)
             with self._lock:
                 self.state.note_distraction_handled(app, "warning", "")
@@ -499,6 +654,10 @@ class MonitorEngine:
                 except Exception:
                     log.exception("Could not save feedback from the warning")
             self.history.add("feedback", app=exe, verdict="on_task", source="warning")
+            with self._lock:
+                self._strikes.pop(exe, None)
+                self._cooldowns.pop(exe, None)
+                self._trust_cache.pop(exe, None)
             self._follow_up = True
             self._wake.set()
         return True
@@ -511,25 +670,33 @@ class MonitorEngine:
         with self._lock:
             if self.state.data.last_result:
                 app = str(self.state.data.last_result.get("app", ""))
+        language = (rules.nudge_language or "English").strip() or "English"
         try:
             loop = asyncio.new_event_loop()
             try:
                 knowledge = self.knowledge
                 tone = knowledge.tone() if knowledge is not None else ""
                 context = knowledge.context_text() if knowledge is not None else ""
-                message = loop.run_until_complete(
-                    self.ai.nudge(
-                        cfg.provider, self.secrets.get_api_key(),
-                        app=app, task=cfg.task_description or "Studying / doing homework",
-                        tone=tone, context=context,
+                kwargs = dict(app=app, task=cfg.task_description or "Studying / doing homework", tone=tone, context=context)
+                try:
+                    message = loop.run_until_complete(
+                        self.ai.nudge(
+                            cfg.provider, self.secrets.get_api_key(), language=language, **kwargs
+                        )
                     )
-                )
+                except TypeError:
+                    # Older or fake AI engines may not accept the language argument.
+                    message = loop.run_until_complete(
+                        self.ai.nudge(cfg.provider, self.secrets.get_api_key(), **kwargs)
+                    )
             finally:
                 loop.close()
             if message.strip():
                 return message.strip()[:200]
         except Exception as exc:
             log.info("AI nudge failed, using fallback: %s", exc)
+        if language.lower().startswith("ital"):
+            return self._rng.choice(FALLBACK_NUDGES_ITALIAN)
         return self._rng.choice(FALLBACK_NUDGES)
 
     # ------------------------------------------------------------------ events
@@ -591,7 +758,17 @@ class MonitorEngine:
             snap["current_title"] = self.current_window.title if self.current_window else ""
             snap["current_site"] = self._last_site
             snap["monitoring_active"] = self.state.monitoring_active(now)
-            snap["within_schedule"] = within_schedule(self._config().rules, now)
+            rules = self._config().rules
+            snap["within_schedule"] = within_schedule(rules, now)
+            snap["exam_mode"] = exam_mode_active(rules, now)
+            snap["on_task_streak"] = self._on_task_streak
+            with self._lock:
+                self._prune_friction(now)
+                snap["friction_cooldowns"] = [
+                    {"key": key, "remaining_s": max(0.0, until - now)}
+                    for key, until in self._cooldowns.items()
+                ]
+                snap["friction_strikes"] = {key: len(times) for key, times in self._strikes.items()}
             pending = self._pending
             snap["pending_warning"] = (
                 {

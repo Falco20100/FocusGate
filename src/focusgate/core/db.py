@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from .. import paths
@@ -346,6 +347,142 @@ class ContextDB:
             "on_task_share": round(100.0 * total_on_task / decided_total) if decided_total else None,
             "best_hour": best_hour,
         }
+
+    # ------------------------------------------------------------------ trust, streaks, export
+    def app_override_stats(self, app: str, days: int = 30, now: float | None = None) -> dict:
+        """How often the AI was wrong for an app: distraction checks vs on-task overrides."""
+        name = (app or "").strip().lower()[:80]
+        since = (time.time() if now is None else float(now)) - days * 86400.0
+        with self._lock:
+            checks = self._conn.execute(
+                "SELECT COUNT(*) AS total, SUM(CASE WHEN on_task = 0 THEN 1 ELSE 0 END) AS distracted "
+                "FROM checks WHERE app = ? AND ts >= ?",
+                (name, since),
+            ).fetchone()
+            corr = self._conn.execute(
+                "SELECT SUM(CASE WHEN verdict = 'on_task' THEN 1 ELSE 0 END) AS on_task "
+                "FROM corrections WHERE app = ? AND ts >= ?",
+                (name, since),
+            ).fetchone()
+        distracted = int(checks["distracted"] or 0)
+        overrides = int(corr["on_task"] or 0)
+        return {
+            "app": name, "checks": int(checks["total"] or 0), "distracted": distracted,
+            "overrides": overrides,
+            "override_rate": (100.0 * overrides / (overrides + distracted)) if (overrides + distracted) else 0.0,
+        }
+
+    def trust_stats(self, days: int = 30, now: float | None = None) -> dict:
+        """Overall AI trust: user overrides ('That was on-task') compared to distraction verdicts."""
+        since = (time.time() if now is None else float(now)) - days * 86400.0
+        with self._lock:
+            checks = self._conn.execute(
+                "SELECT COUNT(*) AS total, SUM(CASE WHEN on_task = 0 THEN 1 ELSE 0 END) AS distracted "
+                "FROM checks WHERE ts >= ?", (since,)
+            ).fetchone()
+            corr = self._conn.execute(
+                "SELECT SUM(CASE WHEN verdict = 'on_task' THEN 1 ELSE 0 END) AS on_task, "
+                "SUM(CASE WHEN verdict = 'distraction' THEN 1 ELSE 0 END) AS distraction "
+                "FROM corrections WHERE ts >= ?", (since,)
+            ).fetchone()
+            rows = self._conn.execute(
+                """
+                SELECT c.app AS app,
+                       COALESCE(d.distracted, 0) AS distracted,
+                       COALESCE(o.overrides, 0) AS overrides
+                FROM (SELECT app FROM checks WHERE ts >= ?
+                      UNION SELECT app FROM corrections WHERE ts >= ? AND verdict = 'on_task') c
+                LEFT JOIN (SELECT app, SUM(CASE WHEN on_task = 0 THEN 1 ELSE 0 END) AS distracted
+                           FROM checks WHERE ts >= ? GROUP BY app) d ON d.app = c.app
+                LEFT JOIN (SELECT app, COUNT(*) AS overrides FROM corrections
+                           WHERE ts >= ? AND verdict = 'on_task' GROUP BY app) o ON o.app = c.app
+                WHERE COALESCE(o.overrides, 0) > 0
+                ORDER BY o.overrides DESC, d.distracted DESC
+                LIMIT 8
+                """,
+                (since, since, since, since),
+            ).fetchall()
+        distracted = int(checks["distracted"] or 0)
+        overrides = int(corr["on_task"] or 0)
+        apps = []
+        for row in rows:
+            d_count, o_count = int(row["distracted"] or 0), int(row["overrides"] or 0)
+            apps.append({
+                "app": row["app"], "distracted": d_count, "overrides": o_count,
+                "rate": round(100.0 * o_count / (o_count + d_count)) if (o_count + d_count) else 0,
+            })
+        return {
+            "days": int(days), "checks": int(checks["total"] or 0), "distracted": distracted,
+            "overrides": overrides,
+            "distraction_feedback": int(corr["distraction"] or 0),
+            "override_rate": round(100.0 * overrides / (overrides + distracted)) if (overrides + distracted) else None,
+            "apps": apps,
+        }
+
+    def streaks(self, goal_minutes: int, weekly_goal_minutes: int = 0, days: int = 90, now: float | None = None) -> dict:
+        """Goal streaks and this week's focus time from credited on-task seconds."""
+        from datetime import datetime, timedelta
+
+        now_ts = time.time() if now is None else float(now)
+        today = datetime.fromtimestamp(now_ts).date()
+        first = today - timedelta(days=max(1, days) - 1)
+        since = datetime(first.year, first.month, first.day).timestamp()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ts, on_task, secs FROM checks WHERE ts >= ?", (since,)
+            ).fetchall()
+        per_day: dict[str, float] = {}
+        for row in rows:
+            if not row["on_task"]:
+                continue
+            key = datetime.fromtimestamp(float(row["ts"])).date().isoformat()
+            per_day[key] = per_day.get(key, 0.0) + float(row["secs"] or 0.0)
+        goal_s = max(1, int(goal_minutes)) * 60.0
+        met = {key for key, secs in per_day.items() if secs + 1e-6 >= goal_s}
+        current = 0
+        cursor = today
+        # Today counts when already met; if not met yet, the streak can still continue from yesterday.
+        if cursor.isoformat() not in met:
+            cursor = today - timedelta(days=1)
+        while cursor.isoformat() in met:
+            current += 1
+            cursor -= timedelta(days=1)
+        best = run = 0
+        for i in range(days):
+            day = (first + timedelta(days=i)).isoformat()
+            run = run + 1 if day in met else 0
+            best = max(best, run)
+        week_start = today - timedelta(days=6)
+        week_focus = sum(
+            secs for key, secs in per_day.items() if key >= week_start.isoformat()
+        )
+        week_goal_s = max(0, int(weekly_goal_minutes)) * 60.0
+        return {
+            "current_streak": current, "best_streak": best, "goal_minutes": int(goal_minutes),
+            "week_focus_seconds": week_focus, "weekly_goal_seconds": week_goal_s,
+            "weekly_progress": min(1.0, week_focus / week_goal_s) if week_goal_s else 0.0,
+            "today_met": today.isoformat() in met,
+        }
+
+    def export_checks_csv(self, path: str | Path) -> int:
+        """Write all local checks to a CSV file. Returns the number of rows written."""
+        import csv
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ts, app, category, on_task, confidence, source, secs FROM checks ORDER BY id"
+            ).fetchall()
+        with open(path, "w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["time", "app", "category", "on_task", "confidence", "source", "focus_seconds"])
+            for row in rows:
+                when = datetime.fromtimestamp(float(row["ts"])).isoformat(timespec="seconds")
+                writer.writerow([
+                    when, row["app"], row["category"] or "", 1 if row["on_task"] else 0,
+                    round(float(row["confidence"] or 0.0), 3), row["source"] or "",
+                    round(float(row["secs"] or 0.0), 1),
+                ])
+        return len(rows)
 
     # ------------------------------------------------------------------ study presets
     def list_presets(self) -> list[dict]:
