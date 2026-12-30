@@ -47,11 +47,13 @@ OpenRouter, Groq, custom OpenAI-compatible servers) can be used from the setting
   downloads the installer from GitHub, checks it, closes, installs it silently and
   starts again. With the commitment lock on, **Update now** asks for the passphrase.
   In-app update works only in the installed app. A manual **Check for updates**
-  button is on **Privacy & System**.
+  button is on **Privacy & System**. Only one FocusGate runs per Windows user
+  session: a second launch shows the running window and exits. This also stops
+  a second tray icon.
 
 ## Install (end user)
 
-Run `FocusGate-Setup-1.3.6.exe` (about 110 MB). It installs for the current user
+Run `FocusGate-Setup-1.3.7.exe` (about 110 MB). It installs for the current user
 (no admin rights), adds Start Menu shortcuts and an uninstaller. Python is not
 required. The installed app takes about 370 MB on disk (PySide6, LiteLLM, tinyllm
 and the Windows OCR runtime).
@@ -124,7 +126,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
 `build.ps1` runs the tests, builds the PyInstaller bundle (`dist\FocusGate\`) and
-compiles the installer to `dist\installer\FocusGate-Setup-1.3.6.exe`.
+compiles the installer to `dist\installer\FocusGate-Setup-1.3.7.exe`.
 
 Run from source:
 

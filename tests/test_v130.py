@@ -628,6 +628,27 @@ def test_start_update_downloads_and_refuses(data_dir, monkeypatch):
         ctrl.shutdown()
 
 
+def test_single_instance_mutex():
+    import os
+    import time as _time
+
+    from focusgate.win.single_instance import SingleInstance
+
+    name = f"FocusGate-Test-{os.getpid()}-{_time.time_ns()}"
+    first = SingleInstance(name)
+    assert first.acquired
+    try:
+        second = SingleInstance(name)
+        assert second.acquired is False
+        second.release()
+        assert first.acquired
+    finally:
+        first.release()
+    third = SingleInstance(name)
+    assert third.acquired
+    third.release()
+
+
 def test_updater_helper_script_quotes_paths():
     from pathlib import Path
 

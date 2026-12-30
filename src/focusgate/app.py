@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, APP_USER_MODEL_ID, __version__, paths
@@ -37,6 +38,7 @@ from .ui.theme import STATE_COLORS
 from .ui.widgets import WheelGuard
 from .win.capture import capture_screen
 from .win.enforcer import enforce
+from .win.single_instance import INSTANCE_MUTEX, INSTANCE_SOCKET_NAME, SingleInstance
 from .win.startup import set_app_user_model_id, set_start_with_windows
 from .win.toast import show_toast
 from .win.updater import launch_installer_and_restart
@@ -735,6 +737,13 @@ class FocusGateApplication:
         self.ctrl.update_available.connect(self._on_update_available)
         self.ctrl.update_downloaded.connect(self._on_update_downloaded)
 
+        # Single instance: a second launch asks this copy to show its window, then exits.
+        self._show_server = QLocalServer(self.qapp)
+        self._show_server.newConnection.connect(self._on_instance_show)
+        if not self._show_server.listen(INSTANCE_SOCKET_NAME):
+            QLocalServer.removeServer(INSTANCE_SOCKET_NAME)
+            self._show_server.listen(INSTANCE_SOCKET_NAME)
+
         self.ctrl.start_monitoring()
         if start_hidden:
             self.window.hide()
@@ -744,6 +753,19 @@ class FocusGateApplication:
         QTimer.singleShot(2500, self._startup_update_check)
 
     # ------------------------------------------------------------------ slots
+    def _on_instance_show(self) -> None:
+        """Another FocusGate launch asked this running copy to show its window."""
+        while self._show_server.hasPendingConnections():
+            sock = self._show_server.nextPendingConnection()
+            try:
+                if sock.state() == QLocalSocket.ConnectedState:
+                    sock.waitForReadyRead(300)
+                    sock.readAll()
+                sock.disconnectFromServer()
+            except Exception:
+                pass
+        self.window.show_and_raise()
+
     def _maybe_onboard(self) -> None:
         if self.ctrl.config.onboarding_done:
             return
@@ -848,11 +870,30 @@ class FocusGateApplication:
         self.ctrl.shutdown()
         self.tray.tray.hide()
         self.overlay.hide()
+        try:
+            self._show_server.close()
+        except Exception:
+            pass
         self.window.allow_close()
         self.window.close()
         self.qapp.quit()
 
 
 def run(argv: list[str], start_hidden: bool = False) -> int:
+    guard = SingleInstance(INSTANCE_MUTEX)
+    if not guard.acquired:
+        # FocusGate is already running: ask it to show its window, then exit.
+        qapp = QApplication(argv)
+        socket = QLocalSocket()
+        socket.connectToServer(INSTANCE_SOCKET_NAME)
+        if socket.waitForConnected(700):
+            socket.write(b"show")
+            socket.flush()
+            socket.waitForBytesWritten(700)
+            socket.disconnectFromServer()
+        qapp.quit()
+        return 0
     app = FocusGateApplication(argv, start_hidden=start_hidden)
-    return app.qapp.exec()
+    code = app.qapp.exec()
+    guard.release()
+    return code

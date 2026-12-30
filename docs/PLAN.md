@@ -686,6 +686,30 @@ Only the Provider page had the fault.
 
 ---
 
+## 28. v1.3.7: only one FocusGate per session
+
+Starting FocusGate again while it runs no longer adds a second tray icon or a
+second monitor. The new process exits. If the first copy is in the tray, the
+second launch brings its window to the front.
+
+- `win/single_instance.py`: `SingleInstance(name)` creates a per-session Windows
+  named mutex (`CreateMutexW`, `ERROR_ALREADY_EXISTS` = 183). `acquired` is True
+  only for the first copy. Names: `FocusGate-SingleInstance-Mutex` and the local
+  socket `FocusGate-SingleInstance-Show`.
+- `app.py` `run()`: a second copy (mutex busy) creates the Qt app only to send
+  `show` on the local socket, then returns 0. The first copy never starts the engine,
+  bridge or tray twice. The watchdog (`--watchdog`) and `--tray` also go through
+  `run()`, so the watchdog cannot add a second copy either. `--version`,
+  `--diagnose` and `--selftest` do not touch the mutex.
+- `FocusGateApplication`: `QLocalServer` on the socket name; on a connection the
+  window calls `show_and_raise()` (window created before the server listens).
+- Tests: `test_single_instance_mutex` (first acquired, second refused, released
+  name acquired again). All 99 tests pass. Live check with two frozen
+  `dist/FocusGate/FocusGate.exe` processes and a temp data folder: the second
+  exited in a few seconds while the first kept running; window log line check.
+
+---
+
 ## 27. v1.3.6: in-app update
 
 The update banner and the Privacy & System result now have an **Update now** button.
