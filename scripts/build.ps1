@@ -4,8 +4,16 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$py = Join-Path $root ".venv\Scripts\python.exe"
-if (-not (Test-Path $py)) { throw "Missing .venv. Create it with Python 3.12 and install requirements first." }
+# Use the project's .venv on a dev PC; on CI (or any machine without one) use python from PATH.
+$venvPy = Join-Path $root ".venv\Scripts\python.exe"
+if (Test-Path $venvPy) {
+    $py = $venvPy
+} else {
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pyCmd) { throw "No Python found. Create .venv with Python 3.12 and install requirements, or put python on PATH." }
+    $py = $pyCmd.Source
+}
+Write-Host "Python: $py"
 
 Write-Host "== Tests =="
 & $py -m pytest -q
@@ -19,12 +27,23 @@ Write-Host "== PyInstaller =="
 & $py -m PyInstaller --noconfirm --clean packaging\focusgate.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
-$iscc = @(
+$isccCandidates = @()
+if ($env:ISCC) { $isccCandidates += $env:ISCC }
+$isccCandidates += @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+    # Chocolatey (CI runner) puts a shim in its bin folder and installs to Program Files (x86).
+    "$env:ProgramData\chocolatey\bin\ISCC.exe",
+    "$env:ChocolateyInstall\bin\ISCC.exe"
+)
+$iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $iscc) {
+    $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($isccCmd) { $iscc = $isccCmd.Source }
+}
 if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found. Install it from https://jrsoftware.org/isdl.php" }
+Write-Host "ISCC: $iscc"
 
 Write-Host "== Inno Setup =="
 & $iscc packaging\focusgate.iss
