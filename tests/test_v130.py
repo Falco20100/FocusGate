@@ -394,9 +394,120 @@ def test_watchdog_should_restart_rules(tmp_path):
 def test_compare_versions():
     available, message = compare_versions("1.2.1", "v1.3.0")
     assert available is True and "1.3.0" in message
+    assert "1.3.0 is available" in message and "v1.3.0" not in message
     assert compare_versions("1.3.0", "1.3.0")[0] is False
     assert compare_versions("1.3.0", "1.2.9")[0] is False
     assert compare_versions("1.2.9", "1.2.10")[0] is True
+
+
+def test_fetch_latest_release(monkeypatch):
+    import io
+    import urllib.request as urlreq
+
+    from focusgate.core import updates
+
+    def fake_urlopen(payload):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        return Response(json.dumps(payload).encode("utf-8"))
+
+    monkeypatch.setattr(
+        urlreq, "urlopen",
+        lambda request, timeout=8: fake_urlopen({"tag_name": "v1.4.0", "html_url": "https://example.test/rel"}),
+    )
+    newer, message, url = updates.fetch_latest_release("1.3.4")
+    assert newer is True and "1.4.0" in message and url == "https://example.test/rel"
+
+    monkeypatch.setattr(
+        urlreq, "urlopen",
+        lambda request, timeout=8: fake_urlopen({"tag_name": "v1.3.4", "html_url": "https://example.test/rel"}),
+    )
+    newer, message, _ = updates.fetch_latest_release("1.3.4")
+    assert newer is False and "newest" in message
+
+    monkeypatch.setattr(
+        urlreq, "urlopen",
+        lambda request, timeout=8: fake_urlopen({"tag_name": "", "html_url": ""}),
+    )
+    newer, message, url = updates.fetch_latest_release("1.3.4")
+    assert newer is False and "No release" in message and url == ""
+
+
+def test_startup_update_check_signals(data_dir, monkeypatch):
+    import focusgate.app as app_module
+    from focusgate.core.config import save_config
+    from focusgate.core.models import AppConfig, SystemConfig
+
+    save_config(AppConfig(onboarding_done=True, system=SystemConfig(browser_bridge_enabled=False)))
+    ctrl = app_module.Controller()
+    ctrl.bridge.stop = lambda: None
+    available: list[tuple[str, str]] = []
+    results: list[str] = []
+    ctrl.update_available.connect(lambda message, url: available.append((message, url)))
+    ctrl.update_result.connect(results.append)
+    try:
+        monkeypatch.setattr(
+            app_module, "fetch_latest_release",
+            lambda version: (True, "FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel"),
+        )
+        ctrl._run_update_check(startup=True)
+        assert available == [("FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel")]
+        assert len(results) == 1 and "Download: https://example.test/rel" in results[0]
+
+        # Same version at start: no notice and no message.
+        available.clear()
+        results.clear()
+        monkeypatch.setattr(
+            app_module, "fetch_latest_release",
+            lambda version: (False, "FocusGate 1.3.4 is the newest version.", ""),
+        )
+        ctrl._run_update_check(startup=True)
+        assert available == [] and results == []
+
+        # Offline at start: silent. A manual check shows the error.
+        def offline(version):
+            raise OSError("offline")
+
+        monkeypatch.setattr(app_module, "fetch_latest_release", offline)
+        ctrl._run_update_check(startup=True)
+        assert available == [] and results == []
+        ctrl._run_update_check(startup=False)
+        assert len(results) == 1 and "Could not check for updates" in results[0]
+        assert available == []
+    finally:
+        ctrl.shutdown()
+
+
+def test_update_notice_banner(data_dir, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import focusgate.app as app_module
+    from PySide6.QtWidgets import QApplication
+
+    from focusgate.core.config import save_config
+    from focusgate.core.models import AppConfig, SystemConfig
+    from focusgate.ui.main_window import MainWindow
+
+    save_config(AppConfig(onboarding_done=True, system=SystemConfig(browser_bridge_enabled=False)))
+    app = QApplication.instance() or QApplication([])
+    ctrl = app_module.Controller()
+    ctrl.bridge.stop = lambda: None
+    try:
+        win = MainWindow(ctrl)
+        assert win.update_banner.isHidden()
+        win.show_update_notice("FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel")
+        assert not win.update_banner.isHidden()
+        assert "1.3.5" in win.update_text.text()
+        assert not win.update_open_btn.isHidden()
+        assert win._update_url == "https://example.test/rel"
+        win.update_dismiss_btn.click()
+        assert win.update_banner.isHidden()
+        win.close()
+        app.processEvents()
+    finally:
+        ctrl.shutdown()
 
 
 # ---------------------------------------------------------------- browser bridge verdict

@@ -686,6 +686,31 @@ Only the Provider page had the fault.
 
 ---
 
+## 26. v1.3.5: a silent update check at start with a small notice
+
+FocusGate now checks GitHub for a newer release once at start. If a newer
+version exists, it shows a small banner at the top of the window: message
+"FocusGate X.Y.Z is available. You have A.B.C.", a button **Open release page**
+(opens the release in the default browser) and **Dismiss**. It does not download
+or install anything. If the window starts hidden in the tray, the same message
+comes as a tray notice. Offline or API errors stay silent at start; the manual
+check on Privacy & System still shows errors and the newest-version message.
+
+- `core/updates.py`: new `fetch_latest_release(current_version)` returns
+  `(update_available, message, release_url)`; `compare_versions` message now shows
+  the tag without a leading `v` ("FocusGate 1.3.5 is available...").
+- `app.py`: `Controller.check_updates_async(startup=False)`; the work moved to
+  `_run_update_check(startup)`; new signal `update_available(message, url)` emitted
+  only on a newer version in startup mode. `FocusGateApplication` starts the silent
+  check 2.5 s after launch (skipped while onboarding is not done).
+- `ui/main_window.py`: `update_banner` frame above the pages,
+  `show_update_notice(message, url)`, `_open_update_url` via QDesktopServices.
+- `ui/theme.py`: styles for `QFrame#updateBanner` and `QLabel#updateText`.
+- Tests: `test_fetch_latest_release`, `test_startup_update_check_signals`,
+  `test_update_notice_banner` (offscreen Qt). All tests pass.
+
+---
+
 ## 25. v1.3.4: a browser distraction closes only the tab
 
 On a distraction inside a browser, FocusGate now closes the active tab only. It

@@ -67,6 +67,14 @@ QFrame#card {{
     border: 1px solid {BORDER};
     border-radius: 14px;
 }}
+QFrame#updateBanner {{
+    background: {ACCENT_SOFT};
+    border-bottom: 1px solid #C7D2FE;
+}}
+QLabel#updateText {{
+    color: {ACCENT_DARK};
+    font-weight: 600;
+}}
 QFrame#sidebar {{
     background: #FFFFFF;
     border-right: 1px solid {BORDER};

@@ -27,7 +27,7 @@ from .core.monitor import MonitorEngine
 from .core.rules import NEVER_TOUCH, match_site
 from .core.secrets import SecretStore
 from .core.state import StudyState
-from .core.updates import compare_versions
+from .core.updates import fetch_latest_release
 from .ui.dialogs import SetupWizard, ask_passphrase
 from .ui.icons import app_icon
 from .ui.main_window import MainWindow
@@ -52,6 +52,7 @@ class Controller(QObject):
     action_prompt = Signal(dict)
     presets_changed = Signal()
     update_result = Signal(str)
+    update_available = Signal(str, str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -371,33 +372,39 @@ class Controller(QObject):
             return True, f"Study session started. Closed {closed} blocked app(s)."
         return True, "Study session started. Stay on task."
 
-    def check_updates_async(self) -> None:
-        def worker() -> None:
-            import urllib.request
+    def check_updates_async(self, startup: bool = False) -> None:
+        """Check GitHub in the background.
 
-            try:
-                request = urllib.request.Request(
-                    "https://api.github.com/repos/Falco20100/FocusGate/releases/latest",
-                    headers={"User-Agent": f"FocusGate/{__version__}", "Accept": "application/vnd.github+json"},
-                )
-                with urllib.request.urlopen(request, timeout=8) as response:
-                    data = json.loads(response.read().decode("utf-8"))
-                latest = str(data.get("tag_name") or "").strip()
-                if not latest:
-                    self.update_result.emit("No release found on GitHub yet.")
-                    return
-                newer, message = compare_versions(__version__, latest)
-                url = str(data.get("html_url") or "")
-                if newer and url:
-                    message += f" Download: {url}"
+        startup=True is the silent check at app start: it reports only a newer
+        version, and network errors stay silent. A manual check always reports
+        the result, including errors.
+        """
+        threading.Thread(
+            target=self._run_update_check, args=(startup,), name="FocusGateUpdate", daemon=True
+        ).start()
+
+    def _run_update_check(self, startup: bool = False) -> None:
+        try:
+            newer, message, url = fetch_latest_release(__version__)
+        except Exception as exc:
+            if startup:
+                log.info("Startup update check failed: %s", exc)
+                return
+            self.update_result.emit(
+                f"Could not check for updates ({type(exc).__name__}). "
+                "The GitHub repository may be private, or you are offline."
+            )
+            return
+        if not newer:
+            if not startup:
                 self.update_result.emit(message)
-            except Exception as exc:
-                self.update_result.emit(
-                    f"Could not check for updates ({type(exc).__name__}). "
-                    "The GitHub repository may be private, or you are offline."
-                )
-
-        threading.Thread(target=worker, name="FocusGateUpdate", daemon=True).start()
+            return
+        notice = message
+        if url:
+            message += f" Download: {url}"
+        self.update_result.emit(message)
+        if startup:
+            self.update_available.emit(notice, url)
 
     def finish_onboarding(self) -> None:
         self.config = self.config.model_copy(update={"onboarding_done": True})
@@ -652,6 +659,7 @@ class FocusGateApplication:
         self.window.hidden_to_tray.connect(self._on_hidden_to_tray)
         self.window.tick.connect(self.tray.refresh)
         self.ctrl.settings_imported.connect(self.window.reload_settings_pages)
+        self.ctrl.update_available.connect(self._on_update_available)
 
         self.ctrl.start_monitoring()
         if start_hidden:
@@ -659,6 +667,7 @@ class FocusGateApplication:
         else:
             self.window.show()
         QTimer.singleShot(400, self._maybe_onboard)
+        QTimer.singleShot(2500, self._startup_update_check)
 
     # ------------------------------------------------------------------ slots
     def _maybe_onboard(self) -> None:
@@ -671,6 +680,20 @@ class FocusGateApplication:
             self.window.reload_settings_pages()
             self.window.show_and_raise()
             self._navigate("dashboard")
+
+    def _startup_update_check(self) -> None:
+        """Check GitHub once at start. Offline or errors stay silent."""
+        if not self.ctrl.config.onboarding_done:
+            return
+        self.ctrl.check_updates_async(startup=True)
+
+    def _on_update_available(self, message: str, url: str) -> None:
+        self.window.show_update_notice(message, url)
+        if not self.window.isVisible():
+            self.tray.notify(
+                f"{APP_NAME} update available",
+                message + " Open FocusGate to see the release link.",
+            )
 
     def _navigate(self, key: str) -> None:
         self.window.show_and_raise()

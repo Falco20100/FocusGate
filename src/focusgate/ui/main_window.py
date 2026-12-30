@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCloseEvent, QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -119,6 +119,30 @@ class MainWindow(QMainWindow):
         layout.addWidget(sidebar)
 
         # ---------------------------------------------------------- pages
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+
+        # Small update notice, shown only when a newer version exists.
+        self._update_url = ""
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("updateBanner")
+        self.update_banner.setVisible(False)
+        banner_row = QHBoxLayout(self.update_banner)
+        banner_row.setContentsMargins(18, 8, 12, 8)
+        banner_row.setSpacing(10)
+        self.update_text = QLabel("")
+        self.update_text.setObjectName("updateText")
+        banner_row.addWidget(self.update_text, 1)
+        self.update_open_btn = QPushButton("Open release page")
+        self.update_open_btn.setObjectName("primary")
+        self.update_open_btn.clicked.connect(self._open_update_url)
+        banner_row.addWidget(self.update_open_btn)
+        self.update_dismiss_btn = QPushButton("Dismiss")
+        self.update_dismiss_btn.clicked.connect(self.update_banner.hide)
+        banner_row.addWidget(self.update_dismiss_btn)
+        right.addWidget(self.update_banner)
+
         self.stack = QStackedWidget()
         self._pages["dashboard"] = DashboardPage(ctrl)
         self._pages["provider"] = ProviderPage(ctrl)
@@ -128,7 +152,8 @@ class MainWindow(QMainWindow):
         self._pages["privacy"] = PrivacyPage(ctrl)
         for key, _ in NAV_ITEMS:
             self.stack.addWidget(self._pages[key])
-        layout.addWidget(self.stack, 1)
+        right.addWidget(self.stack, 1)
+        layout.addLayout(right, 1)
 
         self.navigate("dashboard")
 
@@ -158,6 +183,18 @@ class MainWindow(QMainWindow):
 
     def page(self, key: str) -> QWidget:
         return self._pages[key]
+
+    # ------------------------------------------------------------------ update notice
+    def show_update_notice(self, message: str, url: str = "") -> None:
+        """Show a small banner at the top of the window. It stays until dismissed."""
+        self.update_text.setText(message)
+        self._update_url = url or ""
+        self.update_open_btn.setVisible(bool(self._update_url))
+        self.update_banner.setVisible(True)
+
+    def _open_update_url(self) -> None:
+        if self._update_url:
+            QDesktopServices.openUrl(QUrl(self._update_url))
 
     # ------------------------------------------------------------------ button actions
     def _pause_clicked(self) -> None:
