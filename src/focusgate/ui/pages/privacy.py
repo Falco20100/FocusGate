@@ -278,6 +278,11 @@ class PrivacyPage(QWidget):
         self.update_btn = QPushButton("Check for updates")
         self.update_btn.clicked.connect(self._check_updates)
         upd_row.addWidget(self.update_btn)
+        self.update_now_btn = QPushButton("Update now")
+        self.update_now_btn.setObjectName("primary")
+        self.update_now_btn.clicked.connect(self._update_now)
+        self.update_now_btn.setVisible(False)
+        upd_row.addWidget(self.update_now_btn)
         self.update_label = QLabel("")
         self.update_label.setObjectName("hint")
         self.update_label.setWordWrap(True)
@@ -285,6 +290,9 @@ class PrivacyPage(QWidget):
         about_card.body.addLayout(upd_row)
         root.addWidget(about_card)
         self.ctrl.update_result.connect(self._on_update_result)
+        self.ctrl.update_available.connect(self._on_update_available)
+        self.ctrl.update_progress.connect(self._on_update_progress)
+        self.ctrl.update_failed.connect(self._on_update_failed)
         root.addStretch(1)
 
         self.startup_toggle.blockSignals(True)
@@ -331,6 +339,31 @@ class PrivacyPage(QWidget):
     def _on_update_result(self, message: str) -> None:
         self.update_btn.setEnabled(True)
         self.update_label.setText(message)
+
+    def _on_update_available(self, message: str, page_url: str, installer_url: str) -> None:
+        self.update_now_btn.setVisible(bool(installer_url))
+        self.update_now_btn.setEnabled(bool(installer_url))
+
+    def _update_now(self) -> None:
+        passphrase = ""
+        if self.ctrl.update_needs_passphrase():
+            typed = ask_passphrase(self, "Update is locked")
+            if typed is None:
+                return
+            passphrase = typed
+        ok, message = self.ctrl.start_update(passphrase)
+        self.update_label.setText(message)
+        if ok:
+            self.update_now_btn.setEnabled(False)
+
+    def _on_update_progress(self, message: str) -> None:
+        self.update_label.setText(message)
+        self.update_now_btn.setEnabled(False)
+
+    def _on_update_failed(self, message: str) -> None:
+        self.update_label.setText(f"Update failed: {message}")
+        self.update_now_btn.setEnabled(True)
+
     def _open_folder(self) -> None:
         try:
             os.startfile(str(self.ctrl.data_dir()))  # noqa: S606

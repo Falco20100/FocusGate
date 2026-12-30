@@ -414,58 +414,139 @@ def test_fetch_latest_release(monkeypatch):
                 return False
         return Response(json.dumps(payload).encode("utf-8"))
 
+    asset = {
+        "name": "FocusGate-Setup-1.4.0.exe",
+        "browser_download_url": "https://example.test/rel/FocusGate-Setup-1.4.0.exe",
+        "size": 123,
+        "digest": "sha256:ABCDEF",
+    }
     monkeypatch.setattr(
         urlreq, "urlopen",
-        lambda request, timeout=8: fake_urlopen({"tag_name": "v1.4.0", "html_url": "https://example.test/rel"}),
+        lambda request, timeout=8: fake_urlopen(
+            {"tag_name": "v1.4.0", "html_url": "https://example.test/rel", "assets": [asset]}
+        ),
     )
-    newer, message, url = updates.fetch_latest_release("1.3.4")
-    assert newer is True and "1.4.0" in message and url == "https://example.test/rel"
+    info = updates.fetch_latest_release("1.3.4")
+    assert info.newer is True and "1.4.0" in info.message
+    assert info.page_url == "https://example.test/rel"
+    assert info.installer_url == "https://example.test/rel/FocusGate-Setup-1.4.0.exe"
+    assert info.installer_name == "FocusGate-Setup-1.4.0.exe"
+    assert info.installer_size == 123 and info.installer_sha256 == "abcdef"
 
     monkeypatch.setattr(
         urlreq, "urlopen",
-        lambda request, timeout=8: fake_urlopen({"tag_name": "v1.3.4", "html_url": "https://example.test/rel"}),
+        lambda request, timeout=8: fake_urlopen(
+            {"tag_name": "v1.3.4", "html_url": "https://example.test/rel", "assets": []}
+        ),
     )
-    newer, message, _ = updates.fetch_latest_release("1.3.4")
-    assert newer is False and "newest" in message
+    info = updates.fetch_latest_release("1.3.4")
+    assert info.newer is False and "newest" in info.message and info.installer_url == ""
 
     monkeypatch.setattr(
         urlreq, "urlopen",
         lambda request, timeout=8: fake_urlopen({"tag_name": "", "html_url": ""}),
     )
-    newer, message, url = updates.fetch_latest_release("1.3.4")
-    assert newer is False and "No release" in message and url == ""
+    info = updates.fetch_latest_release("1.3.4")
+    assert info.newer is False and "No release" in info.message and info.page_url == ""
+
+
+def test_download_installer(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import urllib.request as urlreq
+
+    import pytest
+
+    from focusgate.core import updates
+
+    body = b"MZ" + b"\0" * 2000
+    sha = hashlib.sha256(body).hexdigest()
+
+    class Response(io.BytesIO):
+        def __init__(self, data):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urlreq, "urlopen", lambda request, timeout=60: Response(body))
+    seen: list = []
+    path = updates.download_installer(
+        "https://example.test/setup.exe", tmp_path, "FocusGate-Setup-9.9.9.exe", sha, seen.append, min_bytes=10
+    )
+    assert path.name == "FocusGate-Setup-9.9.9.exe" and path.read_bytes() == body
+    assert seen and seen[-1] == 100
+
+    # Wrong checksum: the file is removed and the download is refused.
+    with pytest.raises(ValueError, match="security check"):
+        updates.download_installer(
+            "https://example.test/setup.exe", tmp_path, "bad.exe", "0" * 64, None, min_bytes=10
+        )
+    assert not (tmp_path / "bad.exe").exists()
+
+    # Not a Windows program.
+    monkeypatch.setattr(urlreq, "urlopen", lambda request, timeout=60: Response(b"hello world"))
+    with pytest.raises(ValueError, match="Windows program"):
+        updates.download_installer(
+            "https://example.test/setup.exe", tmp_path, "tiny.exe", "", None, min_bytes=1
+        )
+
+    # Too small.
+    monkeypatch.setattr(urlreq, "urlopen", lambda request, timeout=60: Response(b"MZ"))
+    with pytest.raises(ValueError, match="too small"):
+        updates.download_installer(
+            "https://example.test/setup.exe", tmp_path, "small.exe", "", None, min_bytes=10
+        )
 
 
 def test_startup_update_check_signals(data_dir, monkeypatch):
     import focusgate.app as app_module
     from focusgate.core.config import save_config
     from focusgate.core.models import AppConfig, SystemConfig
+    from focusgate.core.updates import ReleaseInfo
 
     save_config(AppConfig(onboarding_done=True, system=SystemConfig(browser_bridge_enabled=False)))
     ctrl = app_module.Controller()
     ctrl.bridge.stop = lambda: None
-    available: list[tuple[str, str]] = []
+    available: list[tuple[str, str, str]] = []
     results: list[str] = []
-    ctrl.update_available.connect(lambda message, url: available.append((message, url)))
+    ctrl.update_available.connect(
+        lambda message, page_url, installer_url: available.append((message, page_url, installer_url))
+    )
     ctrl.update_result.connect(results.append)
     try:
         monkeypatch.setattr(
             app_module, "fetch_latest_release",
-            lambda version: (True, "FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel"),
+            lambda version: ReleaseInfo(
+                True,
+                "FocusGate 1.3.6 is available. You have 1.3.5.",
+                "https://example.test/rel",
+                "https://example.test/rel/FocusGate-Setup-1.3.6.exe",
+                "FocusGate-Setup-1.3.6.exe",
+            ),
         )
         ctrl._run_update_check(startup=True)
-        assert available == [("FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel")]
+        assert available == [(
+            "FocusGate 1.3.6 is available. You have 1.3.5.",
+            "https://example.test/rel",
+            "https://example.test/rel/FocusGate-Setup-1.3.6.exe",
+        )]
         assert len(results) == 1 and "Download: https://example.test/rel" in results[0]
+        assert ctrl._pending_update["installer_url"].endswith("FocusGate-Setup-1.3.6.exe")
 
-        # Same version at start: no notice and no message.
+        # Same version at start: no notice, no message, no pending update.
         available.clear()
         results.clear()
         monkeypatch.setattr(
             app_module, "fetch_latest_release",
-            lambda version: (False, "FocusGate 1.3.4 is the newest version.", ""),
+            lambda version: ReleaseInfo(False, "FocusGate 1.3.5 is the newest version."),
         )
         ctrl._run_update_check(startup=True)
-        assert available == [] and results == []
+        assert available == [] and results == [] and ctrl._pending_update is None
 
         # Offline at start: silent. A manual check shows the error.
         def offline(version):
@@ -479,6 +560,88 @@ def test_startup_update_check_signals(data_dir, monkeypatch):
         assert available == []
     finally:
         ctrl.shutdown()
+
+
+def test_start_update_downloads_and_refuses(data_dir, monkeypatch):
+    import sys as _sys
+
+    import focusgate.app as app_module
+    from focusgate.core.config import save_config
+    from focusgate.core.models import AppConfig, SystemConfig
+
+    save_config(AppConfig(onboarding_done=True, system=SystemConfig(browser_bridge_enabled=False)))
+    ctrl = app_module.Controller()
+    ctrl.bridge.stop = lambda: None
+    progress: list[str] = []
+    done: list[str] = []
+    failed: list[str] = []
+    ctrl.update_progress.connect(progress.append)
+    ctrl.update_downloaded.connect(done.append)
+    ctrl.update_failed.connect(failed.append)
+    try:
+        # No update found yet: nothing to start.
+        ok, message = ctrl.start_update()
+        assert not ok and "Check for updates" in message
+
+        ctrl._pending_update = {
+            "message": "FocusGate 1.3.6 is available. You have 1.3.5.",
+            "page_url": "https://example.test/rel",
+            "installer_url": "https://example.test/rel/FocusGate-Setup-1.3.6.exe",
+            "installer_name": "FocusGate-Setup-1.3.6.exe",
+            "installer_sha256": "",
+        }
+        # Running from source: in-app update is refused.
+        monkeypatch.delattr(_sys, "frozen", raising=False)
+        ok, message = ctrl.start_update()
+        assert not ok and "installed app" in message
+        assert ctrl.approve_update()[0] is True
+
+        # Installed app: the download reports progress and the installer path.
+        monkeypatch.setattr(_sys, "frozen", True, raising=False)
+        fake = data_dir / "FocusGate-Setup-1.3.6.exe"
+        fake.write_bytes(b"MZ")
+
+        def fake_download(url, dest_dir, name="", sha="", progress_fn=None, **kw):
+            assert url.endswith("FocusGate-Setup-1.3.6.exe") and sha == ""
+            if progress_fn:
+                progress_fn(50)
+                progress_fn(100)
+            return fake
+
+        monkeypatch.setattr(app_module, "download_installer", fake_download)
+        ctrl._download_update(dict(ctrl._pending_update))
+        assert done == [str(fake)]
+        assert "Downloading update... 50%" in progress and progress[-1].startswith("Installing update")
+        assert failed == []
+
+        # A failed download reports the error and does not tell the app to install.
+        done.clear()
+        progress.clear()
+
+        def failing_download(*a, **k):
+            raise OSError("network is down")
+
+        monkeypatch.setattr(app_module, "download_installer", failing_download)
+        ctrl._download_update(dict(ctrl._pending_update))
+        assert done == [] and failed == ["network is down"]
+    finally:
+        ctrl.shutdown()
+
+
+def test_updater_helper_script_quotes_paths():
+    from pathlib import Path
+
+    from focusgate.win.updater import build_helper_script
+
+    installer = Path("C:/Temp/it's/FocusGate-Setup-1.3.6.exe")
+    app_exe = Path("C:/Apps/FocusGate/FocusGate.exe")
+    script = build_helper_script(installer, app_exe, 4321)
+    installer_text = str(installer).replace("'", "''")
+    assert "Wait-Process -Id 4321 -Timeout 90" in script
+    assert f"Start-Process -FilePath '{installer_text}'" in script
+    assert f"Remove-Item -LiteralPath '{installer_text}'" in script
+    assert "'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'" in script
+    assert f"Start-Process -FilePath '{app_exe}'" in script
 
 
 def test_update_notice_banner(data_dir, monkeypatch):
@@ -497,11 +660,28 @@ def test_update_notice_banner(data_dir, monkeypatch):
     try:
         win = MainWindow(ctrl)
         assert win.update_banner.isHidden()
-        win.show_update_notice("FocusGate 1.3.5 is available. You have 1.3.4.", "https://example.test/rel")
+        win.show_update_notice(
+            "FocusGate 1.3.6 is available. You have 1.3.5.",
+            "https://example.test/rel",
+            "https://example.test/rel/FocusGate-Setup-1.3.6.exe",
+        )
         assert not win.update_banner.isHidden()
-        assert "1.3.5" in win.update_text.text()
+        assert "1.3.6" in win.update_text.text()
+        assert not win.update_now_btn.isHidden()
         assert not win.update_open_btn.isHidden()
         assert win._update_url == "https://example.test/rel"
+        # Update now without a found update shows a hint and keeps the banner open.
+        win.update_now_btn.click()
+        assert "No update is ready" in win.update_text.text()
+        # Progress text disables the buttons; an error enables them again.
+        win.set_update_status("Downloading update... 40%")
+        assert "40%" in win.update_text.text() and not win.update_now_btn.isEnabled()
+        win.set_update_error("network is down")
+        assert win.update_text.text() == "Update failed: network is down"
+        assert win.update_now_btn.isEnabled() and win.update_dismiss_btn.isEnabled()
+        # A release without an installer: no Update now button.
+        win.show_update_notice("FocusGate 1.3.6 is available. You have 1.3.5.", "https://example.test/rel", "")
+        assert win.update_now_btn.isHidden()
         win.update_dismiss_btn.click()
         assert win.update_banner.isHidden()
         win.close()

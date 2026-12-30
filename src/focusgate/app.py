@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
 import sys
 import threading
@@ -27,7 +28,7 @@ from .core.monitor import MonitorEngine
 from .core.rules import NEVER_TOUCH, match_site
 from .core.secrets import SecretStore
 from .core.state import StudyState
-from .core.updates import fetch_latest_release
+from .core.updates import download_installer, fetch_latest_release
 from .ui.dialogs import SetupWizard, ask_passphrase
 from .ui.icons import app_icon
 from .ui.main_window import MainWindow
@@ -38,6 +39,7 @@ from .win.capture import capture_screen
 from .win.enforcer import enforce
 from .win.startup import set_app_user_model_id, set_start_with_windows
 from .win.toast import show_toast
+from .win.updater import launch_installer_and_restart
 from .win.window import get_active_window
 
 log = logging.getLogger(__name__)
@@ -52,7 +54,10 @@ class Controller(QObject):
     action_prompt = Signal(dict)
     presets_changed = Signal()
     update_result = Signal(str)
-    update_available = Signal(str, str)
+    update_available = Signal(str, str, str)
+    update_progress = Signal(str)
+    update_failed = Signal(str)
+    update_downloaded = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -63,6 +68,7 @@ class Controller(QObject):
         self.history = History()
         self.secrets = SecretStore()
         self.db = ContextDB()
+        self._pending_update: dict | None = None
         self.bridge = BrowserBridge(port=self.config.system.browser_bridge_port)
         self.state = StudyState(rules=lambda: self.config.rules)
         self._engine = MonitorEngine(
@@ -385,7 +391,7 @@ class Controller(QObject):
 
     def _run_update_check(self, startup: bool = False) -> None:
         try:
-            newer, message, url = fetch_latest_release(__version__)
+            info = fetch_latest_release(__version__)
         except Exception as exc:
             if startup:
                 log.info("Startup update check failed: %s", exc)
@@ -395,16 +401,83 @@ class Controller(QObject):
                 "The GitHub repository may be private, or you are offline."
             )
             return
-        if not newer:
+        if not info.newer:
+            self._pending_update = None
             if not startup:
-                self.update_result.emit(message)
+                self.update_result.emit(info.message)
             return
-        notice = message
-        if url:
-            message += f" Download: {url}"
+        notice = info.message
+        message = notice
+        if info.page_url:
+            message += f" Download: {info.page_url}"
         self.update_result.emit(message)
-        if startup:
-            self.update_available.emit(notice, url)
+        self._pending_update = {
+            "message": notice,
+            "page_url": info.page_url,
+            "installer_url": info.installer_url,
+            "installer_name": info.installer_name,
+            "installer_sha256": info.installer_sha256,
+        }
+        self.update_available.emit(notice, info.page_url, info.installer_url)
+
+    # ------------------------------------------------------------------ in-app update
+    def update_needs_passphrase(self) -> bool:
+        """True when an update would quit a locked session."""
+        return self.quit_needs_passphrase()
+
+    def approve_update(self, passphrase: str = "") -> tuple[bool, str]:
+        """Check the passphrase before an update during a locked session."""
+        if not self.update_needs_passphrase():
+            return True, ""
+        if not self.verify_lock(passphrase):
+            self.history.add("bypass", action="update_attempt", reason="Wrong or empty passphrase")
+            return False, "The passphrase is wrong. FocusGate stays on."
+        self.history.add("bypass", action="update", reason="Passphrase used to update while locked")
+        return True, "Update approved."
+
+    def start_update(self, passphrase: str = "") -> tuple[bool, str]:
+        """Start the in-app update: download the installer, then install and restart."""
+        info = self._pending_update
+        if not info:
+            return False, "No update is ready. Press Check for updates first."
+        if not info.get("installer_url"):
+            return False, "This release has no installer file. Use Open release page instead."
+        if not getattr(sys, "frozen", False):
+            return False, "In-app update works only in the installed app."
+        ok, message = self.approve_update(passphrase)
+        if not ok:
+            return False, message
+        threading.Thread(
+            target=self._download_update, args=(dict(info),), name="FocusGateDownload", daemon=True
+        ).start()
+        return True, "Downloading update..."
+
+    def _download_update(self, info: dict) -> None:
+        import tempfile
+
+        self.update_progress.emit("Downloading update...")
+        last = {"pct": -1}
+
+        def on_progress(pct: int | None) -> None:
+            if pct is not None and pct != last["pct"]:
+                last["pct"] = pct
+                self.update_progress.emit(f"Downloading update... {pct}%")
+
+        try:
+            dest_dir = Path(tempfile.mkdtemp(prefix="FocusGateUpdate-"))
+            path = download_installer(
+                info["installer_url"],
+                dest_dir,
+                info.get("installer_name", ""),
+                info.get("installer_sha256", ""),
+                on_progress,
+            )
+        except Exception as exc:
+            log.info("Update download failed: %s", exc)
+            self.update_failed.emit(str(exc) or type(exc).__name__)
+            return
+        self.update_progress.emit("Installing update. FocusGate will close and restart.")
+        self.update_downloaded.emit(str(path))
 
     def finish_onboarding(self) -> None:
         self.config = self.config.model_copy(update={"onboarding_done": True})
@@ -660,6 +733,7 @@ class FocusGateApplication:
         self.window.tick.connect(self.tray.refresh)
         self.ctrl.settings_imported.connect(self.window.reload_settings_pages)
         self.ctrl.update_available.connect(self._on_update_available)
+        self.ctrl.update_downloaded.connect(self._on_update_downloaded)
 
         self.ctrl.start_monitoring()
         if start_hidden:
@@ -687,13 +761,28 @@ class FocusGateApplication:
             return
         self.ctrl.check_updates_async(startup=True)
 
-    def _on_update_available(self, message: str, url: str) -> None:
-        self.window.show_update_notice(message, url)
+    def _on_update_available(self, message: str, page_url: str, installer_url: str) -> None:
+        # The window shows its own banner; a hidden window gets a tray notice.
         if not self.window.isVisible():
             self.tray.notify(
                 f"{APP_NAME} update available",
-                message + " Open FocusGate to see the release link.",
+                message + " Open FocusGate to install it.",
             )
+
+    def _on_update_downloaded(self, path: str) -> None:
+        """The installer is ready: start the helper, then exit so it can install."""
+        try:
+            launch_installer_and_restart(Path(path), Path(sys.executable), os.getpid())
+        except Exception as exc:
+            log.exception("Could not start the update installer")
+            self.ctrl.update_failed.emit(f"Could not start the installer ({type(exc).__name__}).")
+            return
+        self.ctrl.shutdown()
+        self.tray.tray.hide()
+        self.overlay.hide()
+        self.window.allow_close()
+        self.window.close()
+        self.qapp.quit()
 
     def _navigate(self, key: str) -> None:
         self.window.show_and_raise()

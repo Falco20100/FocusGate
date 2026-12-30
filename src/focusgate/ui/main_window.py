@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
 
         # Small update notice, shown only when a newer version exists.
         self._update_url = ""
+        self._installer_url = ""
         self.update_banner = QFrame()
         self.update_banner.setObjectName("updateBanner")
         self.update_banner.setVisible(False)
@@ -134,8 +135,12 @@ class MainWindow(QMainWindow):
         self.update_text = QLabel("")
         self.update_text.setObjectName("updateText")
         banner_row.addWidget(self.update_text, 1)
+        self.update_now_btn = QPushButton("Update now")
+        self.update_now_btn.setObjectName("primary")
+        self.update_now_btn.clicked.connect(self._update_now)
+        self.update_now_btn.setVisible(False)
+        banner_row.addWidget(self.update_now_btn)
         self.update_open_btn = QPushButton("Open release page")
-        self.update_open_btn.setObjectName("primary")
         self.update_open_btn.clicked.connect(self._open_update_url)
         banner_row.addWidget(self.update_open_btn)
         self.update_dismiss_btn = QPushButton("Dismiss")
@@ -156,6 +161,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(right, 1)
 
         self.navigate("dashboard")
+
+        ctrl.update_available.connect(self.show_update_notice)
+        ctrl.update_progress.connect(self.set_update_status)
+        ctrl.update_failed.connect(self.set_update_error)
 
         self._timer = QTimer(self)
         self._timer.setInterval(500)
@@ -185,12 +194,43 @@ class MainWindow(QMainWindow):
         return self._pages[key]
 
     # ------------------------------------------------------------------ update notice
-    def show_update_notice(self, message: str, url: str = "") -> None:
+    def show_update_notice(self, message: str, page_url: str = "", installer_url: str = "") -> None:
         """Show a small banner at the top of the window. It stays until dismissed."""
         self.update_text.setText(message)
-        self._update_url = url or ""
+        self._update_url = page_url or ""
+        self._installer_url = installer_url or ""
+        self.update_now_btn.setVisible(bool(self._installer_url))
+        self.update_now_btn.setEnabled(True)
         self.update_open_btn.setVisible(bool(self._update_url))
+        self.update_open_btn.setEnabled(True)
+        self.update_dismiss_btn.setEnabled(True)
         self.update_banner.setVisible(True)
+
+    def set_update_status(self, message: str) -> None:
+        """Show download or install progress in the banner and lock its buttons."""
+        self.update_text.setText(message)
+        self.update_now_btn.setEnabled(False)
+        self.update_open_btn.setEnabled(False)
+        self.update_dismiss_btn.setEnabled(False)
+
+    def set_update_error(self, message: str) -> None:
+        self.update_text.setText(f"Update failed: {message}")
+        self.update_now_btn.setEnabled(True)
+        self.update_open_btn.setEnabled(True)
+        self.update_dismiss_btn.setEnabled(True)
+
+    def _update_now(self) -> None:
+        passphrase = ""
+        if self.ctrl.update_needs_passphrase():
+            typed = ask_passphrase(self, "Update is locked")
+            if typed is None:
+                return
+            passphrase = typed
+        ok, message = self.ctrl.start_update(passphrase)
+        if ok:
+            self.set_update_status(message)
+        else:
+            self.update_text.setText(message)
 
     def _open_update_url(self) -> None:
         if self._update_url:

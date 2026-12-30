@@ -686,6 +686,39 @@ Only the Provider page had the fault.
 
 ---
 
+## 27. v1.3.6: in-app update
+
+The update banner and the Privacy & System result now have an **Update now** button.
+It downloads the `FocusGate-Setup-*.exe` asset of the newest GitHub release into a
+temp folder, checks it (MZ header, minimum size, SHA-256 when GitHub reports an
+asset digest), then starts a hidden PowerShell helper. The helper waits for
+FocusGate to exit, runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`
+(same AppId, installs over the old version, keeps `%APPDATA%\FocusGate`), deletes the
+temp installer and starts `FocusGate.exe` again. FocusGate shuts down cleanly
+(`mark_clean`), so the watchdog does not restart it during the install.
+
+- Commitment lock: if an update would quit a locked session, **Update now** asks for
+  the passphrase (`approve_update`, bypass log actions `update` / `update_attempt`).
+- Works only in the installed app (`sys.frozen`); from source the button shows a hint.
+- `core/updates.py`: `fetch_latest_release` returns `ReleaseInfo(newer, message,
+  page_url, installer_url, installer_name, installer_size, installer_sha256)`;
+  new `download_installer(url, dest_dir, name, sha256, progress, ...)` streams in
+  1 MB chunks and removes a bad file.
+- `win/updater.py`: `build_helper_script` and `launch_installer_and_restart`
+  (detached PowerShell with `-EncodedCommand`; paths are single-quote escaped).
+- `app.py`: signals `update_available(message, page_url, installer_url)`,
+  `update_progress(text)`, `update_failed(text)`, `update_downloaded(path)`;
+  `start_update(passphrase)` runs the download in a thread; `_on_update_downloaded`
+  launches the helper and quits.
+- `ui/main_window.py`: banner has **Update now**, **Open release page**, **Dismiss**;
+  progress and error text update in place. `ui/pages/privacy.py`: **Update now**
+  appears next to **Check for updates** when the newest release has an installer.
+- Tests: `test_fetch_latest_release`, `test_download_installer`,
+  `test_startup_update_check_signals`, `test_start_update_downloads_and_refuses`,
+  `test_update_notice_banner`, `test_updater_helper_script_quotes_paths`.
+
+---
+
 ## 26. v1.3.5: a silent update check at start with a small notice
 
 FocusGate now checks GitHub for a newer release once at start. If a newer
